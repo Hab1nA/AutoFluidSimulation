@@ -7,76 +7,9 @@ sc_exe = 'C:\Program Files\ANSYS Inc\v241\SCDM\SpaceClaim.exe'
 scdoc_dir = 'C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation\data\scdoc'
 
 [remote_config]
-host = "172.17.135.240"
-port = 22
-username = "ps"
-working_dir = 'D:\xkz_1020\workingdir'
-scripts_dir = 'D:\xkz_1020\scripts'
-ref_files_dir = 'D:\xkz_1020\fluent_chemkin_files'
-scdoc_dir = 'D:\xkz_1020\scdoc'
-msh_dir = 'D:\xkz_1020\msh'
-result_dir = 'D:\xkz_1020\case'
-animation_dir = 'D:\xkz_1020\animation'
-flag_dir = 'D:\xkz_1020\flags'
-conda_env = "pyfluent"
-conda_exe = 'C:\ProgramData\anaconda3\Scripts\conda.exe'
-fluent_path = 'C:\Program Files\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
-mpi_bin_dir = 'C:\Program Files\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel2021\bin'
-
-[[workstations]]
-id = "WS-A"
-host = "172.17.135.240"
-port = 22
-username = "ps"
-auth_method = "password"
-working_dir = 'D:\xkz_1020\workingdir'
-scripts_dir = 'D:\xkz_1020\scripts'
-ref_files_dir = 'D:\xkz_1020\fluent_chemkin_files'
-scdoc_dir = 'D:\xkz_1020\scdoc'
-msh_dir = 'D:\xkz_1020\msh'
-result_dir = 'D:\xkz_1020\case'
-animation_dir = 'D:\xkz_1020\animation'
-flag_dir = 'D:\xkz_1020\flags'
-conda_env = "pyfluent"
-conda_exe = 'C:\ProgramData\anaconda3\Scripts\conda.exe'
-fluent_path = 'C:\Program Files\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
-mpi_bin_dir = 'C:\Program Files\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel2021\bin'
-postprocess_output_dir = 'D:\xkz_1020\postprocess'
-postprocess_animation_dir = 'D:\xkz_1020\animation'
-postprocess_metrics_dir = 'D:\xkz_1020\metrics'
-notes = "existing workstation; reachable locally, use reachable_host/reachable_port in server mode"
-
-[[workstations]]
-id = "WS-B"
-host = "172.17.135.89"
-port = 22
-username = "ps"
-auth_method = "none"
-key_filename = '${USERPROFILE}\.ssh\id_ed25519'
-working_dir = 'D:\xkz_1020\workingdir'
-scripts_dir = 'D:\xkz_1020\scripts'
-ref_files_dir = 'D:\xkz_1020\fluent_chemkin_files'
-scdoc_dir = 'D:\xkz_1020\scdoc'
-msh_dir = 'D:\xkz_1020\msh'
-result_dir = 'D:\xkz_1020\case'
-animation_dir = 'D:\xkz_1020\animation'
-flag_dir = 'D:\xkz_1020\flags'
-conda_env = "pyfluent"
-conda_exe = 'C:\ProgramData\anaconda3\Scripts\conda.exe'
-fluent_path = 'C:\Program Files\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
-mpi_bin_dir = 'C:\Program Files\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel2021\bin'
-postprocess_output_dir = 'D:\xkz_1020\postprocess'
-postprocess_animation_dir = 'D:\xkz_1020\animation'
-postprocess_metrics_dir = 'D:\xkz_1020\metrics'
-notes = "key-auth workstation; conda/fluent paths must be rechecked before production runs"
-
-[[workstations]]
-id = "WS-C"
-host = "172.17.135.115"
+host = "100.116.62.77"
 port = 22
 username = "bh"
-auth_method = "password"
-key_filename = '${USERPROFILE}\.ssh\id_ed25519'
 working_dir = 'D:\xkz_1020\workingdir'
 scripts_dir = 'D:\xkz_1020\scripts'
 ref_files_dir = 'D:\xkz_1020\fluent_chemkin_files'
@@ -89,31 +22,37 @@ conda_env = "pyfluent"
 conda_exe = 'C:\ProgramData\anaconda3\Scripts\conda.exe'
 fluent_path = 'D:\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
 mpi_bin_dir = 'D:\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel2021\bin'
-notes = "currently offline/unreachable; check/status must report disconnected"
 
+# 单一工作站：ocar（Windows / Tailscale 100.116.62.77，Fluent v241 在 D:）。
+# violet 的 Tailscale 是 userspace 模式，daemon 实际连接目标由 reachable_host
+# 指向本地转发器（autofluid-ops/tailnet_forward.py: 127.0.0.1:2222 -> ocar:22）。
+# host 保留真实 tailnet 地址用于诊断/展示。
 [[workstations]]
-id = "WS-D"
-host = "172.17.135.254"
+id = "ocar"
+host = "100.116.62.77"
 port = 22
-username = "ps"
-auth_method = "none"
-key_filename = '${USERPROFILE}\.ssh\id_ed25519'
-working_dir = 'E:\xkz_1020\workingdir'
-scripts_dir = 'E:\xkz_1020\scripts'
-ref_files_dir = 'E:\xkz_1020\fluent_chemkin_files'
-scdoc_dir = 'E:\xkz_1020\scdoc'
-msh_dir = 'E:\xkz_1020\msh'
-result_dir = 'E:\xkz_1020\case'
+reachable_host = "127.0.0.1"
+reachable_port = 2222
+connectivity_mode = "tailscale"
+username = "bh"
+auth_method = "key"
+key_filename = '/home/xkz/.ssh/ocar_media'
+working_dir = 'D:\xkz_1020\workingdir'
+scripts_dir = 'D:\xkz_1020\scripts'
+ref_files_dir = 'D:\xkz_1020\fluent_chemkin_files'
+scdoc_dir = 'D:\xkz_1020\scdoc'
+msh_dir = 'D:\xkz_1020\msh'
+result_dir = 'D:\xkz_1020\case'
 animation_dir = 'D:\xkz_1020\animation'
-flag_dir = 'E:\xkz_1020\flags'
+flag_dir = 'D:\xkz_1020\flags'
 conda_env = "pyfluent"
 conda_exe = 'C:\ProgramData\anaconda3\Scripts\conda.exe'
-fluent_path = 'C:\Program Files\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
-mpi_bin_dir = 'C:\Program Files\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel2021\bin'
-postprocess_output_dir = 'E:\xkz_1020\postprocess'
-postprocess_animation_dir = 'E:\xkz_1020\animation'
-postprocess_metrics_dir = 'E:\xkz_1020\metrics'
-notes = "currently offline/unreachable; check/status must report disconnected"
+fluent_path = 'D:\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
+mpi_bin_dir = 'D:\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel2021\bin'
+postprocess_output_dir = 'D:\xkz_1020\postprocess'
+postprocess_animation_dir = 'D:\xkz_1020\animation'
+postprocess_metrics_dir = 'D:\xkz_1020\metrics'
+notes = "single workstation; violet reaches it through userspace-Tailscale local forwarder 127.0.0.1:2222 -> ocar:22"
 
 [step_file_patterns]
 sw = "model_gen4.SLDPRT_{config}.step"
@@ -178,4 +117,4 @@ max_connections = 10
 auth_token = ""
 
 [server]
-project_dir = "/root/AutoFluidSimulation"
+project_dir = "/home/xkz/apps/AutoFluidSimulation"
