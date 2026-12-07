@@ -450,6 +450,51 @@ function Test-TcpEndpoint {
     }
 }
 
+function Invoke-SshProbe {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SshExe,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+        [int]$TimeoutSeconds = 30
+    )
+
+    # Do not use PowerShell `1>$null 2>$null` here: in a hidden/non-interactive
+    # host it can leave ssh.exe waiting on inherited handles forever. A direct
+    # .NET process with redirected stdio and a closed stdin is bounded.
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $SshExe
+    $startInfo.Arguments = ($Arguments | ForEach-Object { ConvertTo-WindowsCommandArgument -Value $_ }) -join " "
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        [void]$process.Start()
+        $process.StandardInput.Close()
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit([Math]::Max(1, $TimeoutSeconds) * 1000)) {
+            try {
+                $process.Kill()
+            }
+            catch {
+            }
+            return 124
+        }
+        [void]$stdoutTask.Result
+        [void]$stderrTask.Result
+        return $process.ExitCode
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Test-RemoteTunnelEndpoint {
     param(
         [Parameter(Mandatory = $true)]
@@ -464,15 +509,11 @@ function Test-RemoteTunnelEndpoint {
 
     $hostBytes = (($RemoteHost.ToCharArray() | ForEach-Object { [int][char]$_ }) -join ",")
     $remoteCommand = "python3 -c 'import socket; s=socket.socket(); s.settimeout(2); s.connect((bytes([$hostBytes]).decode(),$RemotePort)); s.close()'"
-    $previousErrorActionPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = "Continue"
-        & $SshExe -o BatchMode=yes -o ConnectTimeout=10 $TunnelTarget $remoteCommand 1>$null 2>$null
-        return $LASTEXITCODE -eq 0
-    }
-    finally {
-        $ErrorActionPreference = $previousErrorActionPreference
-    }
+    $exitCode = Invoke-SshProbe -SshExe $SshExe -Arguments @(
+        "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+        $TunnelTarget, $remoteCommand
+    )
+    return $exitCode -eq 0
 }
 
 function Get-TunnelLogPaths {
@@ -532,6 +573,7 @@ function Get-ReverseTunnelArguments {
 
     $forwardSpec = "${RemoteHost}:${RemotePort}:${TargetHost}:${TargetPort}"
     return @(
+        "-n",
         "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=5",

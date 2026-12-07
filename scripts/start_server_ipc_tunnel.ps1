@@ -88,6 +88,50 @@ function Resolve-PowerShellExe {
     throw "PowerShell executable was not found."
 }
 
+function Invoke-SshProbe {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SshExe,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+        [int]$TimeoutSeconds = 30
+    )
+
+    # Avoid PowerShell `1>$null 2>$null` here: in a hidden host it can leave
+    # ssh.exe waiting on inherited handles forever.
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $SshExe
+    $startInfo.Arguments = ($Arguments | ForEach-Object { Quote-ProcessArgument -Value $_ }) -join " "
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        [void]$process.Start()
+        $process.StandardInput.Close()
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit([Math]::Max(1, $TimeoutSeconds) * 1000)) {
+            try {
+                $process.Kill()
+            }
+            catch {
+            }
+            return 124
+        }
+        [void]$stdoutTask.Result
+        [void]$stderrTask.Result
+        return $process.ExitCode
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Test-SshBatchMode {
     param(
         [Parameter(Mandatory = $true)]
@@ -96,8 +140,10 @@ function Test-SshBatchMode {
         [string]$TunnelTarget
     )
 
-    & $SshExe -o BatchMode=yes $TunnelTarget "echo ok" | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    $exitCode = Invoke-SshProbe -SshExe $SshExe -Arguments @(
+        "-n", "-o", "BatchMode=yes", $TunnelTarget, "echo ok"
+    )
+    if ($exitCode -ne 0) {
         throw "SSH batch-mode connection to '$TunnelTarget' failed. Configure your SSH key/agent or host alias before launching AutoFluid."
     }
 }
@@ -131,6 +177,7 @@ function Start-ServerTunnel {
     $stderrLogPath = Join-Path $logDir "${LocalPort}.err.log"
 
     $argumentList = @(
+        "-n",
         "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",

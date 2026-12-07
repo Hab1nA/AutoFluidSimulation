@@ -21,7 +21,9 @@ const IPC_RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 const IPC_RECONNECT_SLOW_INTERVAL: Duration = Duration::from_secs(5);
 const IPC_RECONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(200);
 const SERVER_DAEMON_START_TIMEOUT: Duration = Duration::from_secs(150);
-const SERVER_DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The server ops stop script waits up to 30s for a graceful SIGTERM before
+/// SIGKILL; keep the SSH timeout above that so the remote shutdown can finish.
+const SERVER_DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(40);
 const SERVER_DAEMON_DEFAULT_PROJECT_DIR: &str = "/root/AutoFluidSimulation";
 
 pub struct DaemonManager {
@@ -362,7 +364,10 @@ impl DaemonManager {
         project_dir: &str,
         log_buffer: &mut LogBuffer,
     ) {
-        if !is_server_mode() || self.pending_server_ipc_tunnel.is_some() {
+        if !is_server_mode()
+            || self.pending_server_ipc_tunnel.is_some()
+            || !ipc_endpoint_requires_local_tunnel()
+        {
             return;
         }
 
@@ -710,10 +715,14 @@ impl DaemonManager {
         progress: Option<&mpsc::Sender<ServerStartEvent>>,
     ) -> Result<(), String> {
         send_server_start_stage(progress, "正在检查服务器 IPC 隧道...");
-        Self::run_server_ipc_tunnel_script(project_dir)?;
-        log::info!("服务器 IPC 隧道阶段完成，准备启动远端 daemon");
+        if ipc_endpoint_requires_local_tunnel() {
+            Self::run_server_ipc_tunnel_script(project_dir)?;
+            log::info!("服务器 IPC 隧道阶段完成，准备启动远端 daemon");
+        } else {
+            log::info!("IPC 端点为远程直连地址，跳过本地 SSH 隧道");
+        }
         Self::sync_server_config(project_dir, progress)?;
-        send_server_start_stage(progress, "服务器 IPC 隧道已就绪，正在启动远端 daemon...");
+        send_server_start_stage(progress, "服务器配置已就绪，正在启动远端 daemon...");
         Self::run_server_daemon_command(ServerDaemonAction::Start, progress)
     }
 
@@ -917,6 +926,18 @@ fn is_server_mode() -> bool {
         .unwrap_or(false)
 }
 
+/// True when the IPC endpoint is loopback and therefore needs the legacy
+/// local SSH tunnel (start_server_ipc_tunnel.ps1). A direct tailnet/VPN or
+/// LAN endpoint must not spawn a tunnel: the TUI already connects to it.
+fn ipc_endpoint_requires_local_tunnel() -> bool {
+    let host = first_env_non_empty(&["AUTOFLUID_IPC_HOST", "AUTOFLUID_SERVER_HOST"])
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
 fn send_server_start_stage<S>(progress: Option<&mpsc::Sender<ServerStartEvent>>, message: S)
 where
     S: Into<String>,
@@ -1118,6 +1139,7 @@ impl ServerDaemonSshCommand {
 
     fn args(&self) -> Vec<String> {
         vec![
+            "-n".to_string(),
             "-o".to_string(),
             "BatchMode=yes".to_string(),
             "-o".to_string(),
@@ -1569,6 +1591,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
+                "-n".to_string(),
                 "-o".to_string(),
                 "BatchMode=yes".to_string(),
                 "-o".to_string(),
@@ -1820,6 +1843,54 @@ mod tests {
 
         std::env::remove_var("AUTOFLUID_POWERSHELL_EXE");
         std::env::remove_var("AUTOFLUID_SERVER_MODE");
+        let _ = fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn direct_ipc_endpoint_does_not_require_local_tunnel() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::remove_var("AUTOFLUID_SERVER_HOST");
+        std::env::set_var("AUTOFLUID_IPC_HOST", "100.93.31.83");
+        assert!(!ipc_endpoint_requires_local_tunnel());
+        std::env::set_var("AUTOFLUID_IPC_HOST", "127.0.0.1");
+        assert!(ipc_endpoint_requires_local_tunnel());
+        std::env::set_var("AUTOFLUID_IPC_HOST", "localhost");
+        assert!(ipc_endpoint_requires_local_tunnel());
+        std::env::remove_var("AUTOFLUID_IPC_HOST");
+    }
+
+    #[test]
+    fn startup_reconnect_skips_server_ipc_tunnel_for_direct_endpoint() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::set_var("AUTOFLUID_SERVER_MODE", "server");
+        std::env::set_var("AUTOFLUID_IPC_HOST", "100.93.31.83");
+        let project_dir = unique_temp_project_dir();
+        write_fake_server_ipc_tunnel_script(&project_dir);
+        let marker = project_dir.join("startup-reconnect-tunnel.log");
+        let powershell_exe = fake_marker_exe(&project_dir, "fake_pwsh", &marker, "tunnel");
+        std::env::set_var("AUTOFLUID_POWERSHELL_EXE", &powershell_exe);
+        let mut daemon = DaemonManager::new();
+        let mut state = AppState::new();
+        let mut log_buffer = LogBuffer::new();
+
+        daemon.begin_server_ipc_tunnel_for_reconnect(
+            project_dir.to_str().expect("utf8 temp path"),
+            &mut log_buffer,
+        );
+        daemon.poll_server_ipc_tunnel_reconnect(&mut state, &mut log_buffer);
+
+        assert!(
+            !marker.exists(),
+            "direct IPC endpoint must not spawn start_server_ipc_tunnel.ps1"
+        );
+        assert!(!log_buffer
+            .info_messages
+            .iter()
+            .any(|message| message.contains("服务器 IPC 隧道")));
+
+        std::env::remove_var("AUTOFLUID_POWERSHELL_EXE");
+        std::env::remove_var("AUTOFLUID_SERVER_MODE");
+        std::env::remove_var("AUTOFLUID_IPC_HOST");
         let _ = fs::remove_dir_all(project_dir);
     }
 

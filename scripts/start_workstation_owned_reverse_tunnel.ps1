@@ -199,6 +199,7 @@ function Test-RemoteTunnelEndpoint {
     }
     try {
         $arguments = @(
+            "-n",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=10",
             "-o", "StrictHostKeyChecking=accept-new"
@@ -288,6 +289,7 @@ function Clear-StaleRemoteForward {
     }
     try {
         $arguments = @(
+            "-n",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=10",
             "-o", "StrictHostKeyChecking=accept-new"
@@ -363,6 +365,7 @@ function Stop-OwnedTunnelProcesses {
 function Get-ReverseTunnelArguments {
     $forwardSpec = "${RemoteBindHost}:${RemoteBindPort}:${TargetHost}:${TargetPort}"
     $args = @(
+        "-n",
         "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=5",

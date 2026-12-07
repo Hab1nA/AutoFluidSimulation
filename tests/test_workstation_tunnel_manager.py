@@ -1248,6 +1248,37 @@ def test_workstation_tunnel_specs_can_filter_one_workstation() -> None:
     assert specs[0].remote_bind_port == 2225
 
 
+def test_workstation_tunnel_specs_skip_server_managed_connectivity() -> None:
+    workstations = [
+        {
+            "id": "ocar",
+            "host": "100.116.62.77",
+            "port": 22,
+            "reachable_host": "127.0.0.1",
+            "reachable_port": 2222,
+            "connectivity_mode": "tailscale",
+        },
+        {
+            "id": "WS-B",
+            "host": "172.17.135.89",
+            "port": 22,
+            "connectivity_mode": "reverse_tunnel",
+        },
+    ]
+
+    specs = workstation_tunnel.specs_from_workstations(workstations)
+
+    assert [spec.id for spec in specs] == ["WS-B"]
+
+
+def test_workstation_tunnel_specs_skip_vpn_connectivity_case_insensitive() -> None:
+    specs = workstation_tunnel.specs_from_workstations(
+        [{"id": "WS-A", "host": "10.0.0.5", "port": 22, "connectivity_mode": "VPN"}]
+    )
+
+    assert specs == []
+
+
 def test_workstation_tunnel_target_prefers_new_target_env(monkeypatch) -> None:
     monkeypatch.setenv("AUTOFLUID_WORKSTATION_TUNNEL_TARGET", "ocar-tunnel")
     monkeypatch.setenv("AUTOFLUID_WORKSTATION_TUNNEL_HOST", "legacy-ocar")

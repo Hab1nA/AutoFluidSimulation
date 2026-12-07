@@ -265,6 +265,13 @@ impl WorkerManager {
         project_dir: &str,
         log_buffer: &mut LogBuffer,
     ) -> bool {
+        if workstation_tunnel_specs_for_project(project_dir).is_empty() {
+            log::info!("所有工作站均由服务器侧直连，跳过前端工作站 SSH 反向隧道");
+            log_buffer.push_info(
+                "✅ 工作站使用服务器侧直连（tailscale/vpn），跳过前端 SSH 反向隧道".to_string(),
+            );
+            return true;
+        }
         let python = resolve_python_exe(project_dir);
         let mut cmd = Command::new(&python);
         cmd.args([
@@ -436,6 +443,12 @@ impl WorkerManager {
         if workstation_tunnel_owner_mode() == WorkstationTunnelOwner::LocalRelay {
             return true;
         }
+        if workstation_tunnel_specs_for_project(project_dir).is_empty() {
+            log_buffer.push_info(
+                "✅ 工作站使用服务器侧直连（tailscale/vpn），无需卸载前端 SSH 反向隧道".to_string(),
+            );
+            return true;
+        }
 
         let python = resolve_python_exe(project_dir);
         let mut cmd = Command::new(&python);
@@ -512,8 +525,10 @@ impl WorkerManager {
     ) -> bool {
         let specs = workstation_tunnel_specs_for_project(project_dir);
         if specs.is_empty() {
-            log_buffer.push_info("❌ 未找到可用的工作站 SSH 隧道配置".to_string());
-            return false;
+            log_buffer.push_info(
+                "✅ 工作站使用服务器侧直连（tailscale/vpn），跳过前端 SSH 反向隧道".to_string(),
+            );
+            return true;
         }
 
         let mut success_count = 0usize;
@@ -1136,8 +1151,50 @@ fn workstation_tunnel_specs_for_path(project_dir: &std::path::Path) -> Vec<Works
     workstations
         .iter()
         .enumerate()
-        .filter_map(|(idx, workstation)| workstation_tunnel_spec(workstation, idx))
+        .filter_map(|(idx, workstation)| {
+            if workstation_uses_server_managed_connectivity(workstation, idx) {
+                log::debug!(
+                    "工作站 {} 使用服务器侧直连（{}），跳过前端反向隧道",
+                    workstation.id,
+                    workstation_connectivity_mode(workstation, idx)
+                );
+                return None;
+            }
+            workstation_tunnel_spec(workstation, idx)
+        })
         .collect()
+}
+
+/// Connectivity modes where the daemon owns the route to the workstation
+/// (for example violet reaches ocar through a userspace-Tailscale forwarder).
+/// The frontend must not create or repair reverse tunnels for these hosts.
+fn is_server_managed_connectivity_mode(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "tailscale" | "vpn"
+    )
+}
+
+fn workstation_connectivity_mode(workstation: &WorkstationConfig, index: usize) -> String {
+    let id = if workstation.id.trim().is_empty() {
+        format!("WS-{}", index + 1)
+    } else {
+        workstation.id.trim().to_string()
+    };
+    let token = workstation_env_token(&id);
+    first_non_empty(&[
+        env_str(&format!("AUTOFLUID_{token}_SSH_CONNECTIVITY_MODE")).as_deref(),
+        Some(workstation.connectivity_mode.as_str()),
+        env_str("AUTOFLUID_SSH_CONNECTIVITY_MODE").as_deref(),
+    ])
+    .unwrap_or_default()
+}
+
+fn workstation_uses_server_managed_connectivity(
+    workstation: &WorkstationConfig,
+    index: usize,
+) -> bool {
+    is_server_managed_connectivity_mode(&workstation_connectivity_mode(workstation, index))
 }
 
 fn workstation_tunnel_spec(
@@ -3337,6 +3394,84 @@ mpi_bin_dir = "/tmp/mpi"
         )
     }
 
+    fn unique_temp_project_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "autofluid-tui-worker-mgr-test-{}",
+            crate::generate_request_id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp project dir");
+        dir
+    }
+
+    fn tailscale_workstation_toml() -> &'static str {
+        r#"
+[[workstations]]
+id = "ocar"
+host = "100.116.62.77"
+port = 22
+reachable_host = "127.0.0.1"
+reachable_port = 2222
+connectivity_mode = "tailscale"
+username = "bh"
+auth_method = "key"
+key_filename = "/home/xkz/.ssh/ocar_media"
+working_dir = "/tmp/o"
+scripts_dir = "/tmp/o/scripts"
+ref_files_dir = "/tmp/o/ref"
+scdoc_dir = "/tmp/o/scdoc"
+msh_dir = "/tmp/o/msh"
+result_dir = "/tmp/o/result"
+flag_dir = "/tmp/o/flags"
+conda_env = "base"
+conda_exe = "conda"
+mpi_bin_dir = "/tmp/mpi"
+"#
+    }
+
+    fn mixed_connectivity_toml() -> &'static str {
+        r#"
+[[workstations]]
+id = "ocar"
+host = "100.116.62.77"
+port = 22
+reachable_host = "127.0.0.1"
+reachable_port = 2222
+connectivity_mode = "tailscale"
+username = "bh"
+auth_method = "key"
+key_filename = "/home/xkz/.ssh/ocar_media"
+working_dir = "/tmp/o"
+scripts_dir = "/tmp/o/scripts"
+ref_files_dir = "/tmp/o/ref"
+scdoc_dir = "/tmp/o/scdoc"
+msh_dir = "/tmp/o/msh"
+result_dir = "/tmp/o/result"
+flag_dir = "/tmp/o/flags"
+conda_env = "base"
+conda_exe = "conda"
+mpi_bin_dir = "/tmp/mpi"
+
+[[workstations]]
+id = "WS-B"
+host = "172.17.135.89"
+port = 22
+reachable_host = "127.0.0.1"
+reachable_port = 2224
+connectivity_mode = "reverse_tunnel"
+username = "ps"
+working_dir = "/tmp/b"
+scripts_dir = "/tmp/b/scripts"
+ref_files_dir = "/tmp/b/ref"
+scdoc_dir = "/tmp/b/scdoc"
+msh_dir = "/tmp/b/msh"
+result_dir = "/tmp/b/result"
+flag_dir = "/tmp/b/flags"
+conda_env = "base"
+conda_exe = "conda"
+mpi_bin_dir = "/tmp/mpi"
+"#
+    }
+
     fn fake_worker_env_marker_exe(
         project_dir: &std::path::Path,
         name: &str,
@@ -3535,5 +3670,114 @@ mpi_bin_dir = "/tmp/mpi"
             make_executable(&path);
             path
         }
+    }
+
+    #[test]
+    fn tailscale_workstation_is_excluded_from_frontend_tunnel_specs() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::remove_var("AUTOFLUID_SSH_CONNECTIVITY_MODE");
+        std::env::remove_var("AUTOFLUID_OCAR_SSH_CONNECTIVITY_MODE");
+        let project_dir = unique_temp_project_dir();
+        std::fs::write(
+            project_dir.join("autofluid_config.toml"),
+            tailscale_workstation_toml(),
+        )
+        .expect("write config");
+
+        let specs = workstation_tunnel_specs_for_path(&project_dir);
+        assert!(
+            specs.is_empty(),
+            "tailscale workstation must not create a frontend reverse-tunnel spec"
+        );
+
+        let updates = workstation_server_env_updates_for_path(&project_dir);
+        assert!(
+            !updates
+                .iter()
+                .any(|(key, _)| key.starts_with("AUTOFLUID_OCAR_")),
+            "server-managed workstation must not overwrite its server .env reachable settings"
+        );
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn mixed_connectivity_keeps_only_frontend_managed_workstations() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::remove_var("AUTOFLUID_SSH_CONNECTIVITY_MODE");
+        std::env::remove_var("AUTOFLUID_OCAR_SSH_CONNECTIVITY_MODE");
+        let project_dir = unique_temp_project_dir();
+        std::fs::write(
+            project_dir.join("autofluid_config.toml"),
+            mixed_connectivity_toml(),
+        )
+        .expect("write config");
+
+        let specs = workstation_tunnel_specs_for_path(&project_dir);
+        assert_eq!(
+            specs.iter().map(|spec| spec.id.as_str()).collect::<Vec<_>>(),
+            vec!["WS-B"]
+        );
+
+        let updates = workstation_server_env_updates_for_path(&project_dir);
+        assert!(updates
+            .iter()
+            .any(|(key, _)| key.as_str() == "AUTOFLUID_WS_B_SSH_REACHABLE_HOST"));
+        assert!(!updates
+            .iter()
+            .any(|(key, _)| key.starts_with("AUTOFLUID_OCAR_")));
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn start_workstation_tunnels_skips_server_managed_workstations() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::remove_var("AUTOFLUID_WORKSTATION_TUNNEL_OWNER");
+        std::env::remove_var("AUTOFLUID_SSH_CONNECTIVITY_MODE");
+        std::env::remove_var("AUTOFLUID_OCAR_SSH_CONNECTIVITY_MODE");
+        let project_dir = unique_temp_project_dir();
+        std::fs::write(
+            project_dir.join("autofluid_config.toml"),
+            tailscale_workstation_toml(),
+        )
+        .expect("write config");
+
+        let mut manager = WorkerManager::new();
+        let mut log_buffer = LogBuffer::new();
+        assert!(manager.start_workstation_tunnels(
+            project_dir.to_str().expect("utf8 temp path"),
+            &mut log_buffer,
+        ));
+        assert!(log_buffer
+            .info_messages
+            .iter()
+            .any(|message| message.contains("服务器侧直连")));
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn uninstall_skips_server_managed_workstations() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::remove_var("AUTOFLUID_WORKSTATION_TUNNEL_OWNER");
+        std::env::remove_var("AUTOFLUID_SSH_CONNECTIVITY_MODE");
+        std::env::remove_var("AUTOFLUID_OCAR_SSH_CONNECTIVITY_MODE");
+        let project_dir = unique_temp_project_dir();
+        std::fs::write(
+            project_dir.join("autofluid_config.toml"),
+            tailscale_workstation_toml(),
+        )
+        .expect("write config");
+
+        let mut log_buffer = LogBuffer::new();
+        assert!(
+            WorkerManager::uninstall_workstation_owned_tunnels_for_project(
+                project_dir.to_str().expect("utf8 temp path"),
+                &mut log_buffer,
+            )
+        );
+        assert!(log_buffer
+            .info_messages
+            .iter()
+            .any(|message| message.contains("无需卸载")));
+        let _ = std::fs::remove_dir_all(project_dir);
     }
 }

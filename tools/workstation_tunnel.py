@@ -69,6 +69,22 @@ def default_workstation_tunnel_port(index: int) -> int:
     return 2224 + max(0, index - 1)
 
 
+SERVER_MANAGED_CONNECTIVITY_MODES = frozenset({"tailscale", "vpn"})
+
+
+def _is_server_managed_connectivity(workstation: Mapping[str, Any]) -> bool:
+    """Return True when the server owns the route to this workstation.
+
+    ``tailscale`` / ``vpn`` workstations are reached directly by the daemon
+    (e.g. via the server-side tailnet forwarder). They must never get a
+    frontend-owned reverse tunnel: the frontend may not even have a usable
+    route, and binding the same remote port would conflict with the server
+    path.
+    """
+    mode = str(workstation.get("connectivity_mode") or "").strip().lower()
+    return mode in SERVER_MANAGED_CONNECTIVITY_MODES
+
+
 def specs_from_workstations(
     workstations: list[Mapping[str, Any]],
     *,
@@ -81,6 +97,8 @@ def specs_from_workstations(
     for index, workstation in enumerate(workstations):
         ws_id = str(workstation.get("id") or f"WS-{index + 1}")
         if selected_id and ws_id.lower() != selected_id:
+            continue
+        if _is_server_managed_connectivity(workstation):
             continue
         raw_host = str(workstation.get("host") or "").strip()
         if not raw_host:
@@ -1218,6 +1236,15 @@ def main(argv: list[str] | None = None) -> int:
         tunnel_target=args.tunnel_target,
         workstation_id=args.workstation,
     )
+    if not specs:
+        payload = {
+            "ok": True,
+            "skipped": True,
+            "results": [],
+            "reason": "no frontend-managed workstations (server-side connectivity)",
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
     progress = jsonl_progress_writer() if args.progress_jsonl else None
     results = run_for_specs(
         args.action,

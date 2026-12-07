@@ -8,8 +8,12 @@ function Import-AutoFluidEnv {
 
     $envPath = Join-Path $ProjectDir ".env"
     if (Test-Path -LiteralPath $envPath -PathType Leaf) {
-        foreach ($rawLine in Get-Content -LiteralPath $envPath) {
-            $line = $rawLine.Trim()
+        # Windows PowerShell 5.1 defaults to the ANSI code page. A UTF-8
+        # comment ending in a multi-byte character can then be decoded so that
+        # the following LF is swallowed, silently dropping the next KEY=value
+        # line (e.g. AUTOFLUID_SERVER_DAEMON_SSH_TARGET). Read as UTF-8.
+        foreach ($rawLine in Get-Content -LiteralPath $envPath -Encoding UTF8) {
+            $line = $rawLine.Trim().TrimStart([char]0xFEFF)
             if ($line.Length -eq 0 -or $line.StartsWith("#")) {
                 continue
             }
