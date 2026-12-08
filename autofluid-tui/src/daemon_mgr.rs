@@ -730,41 +730,8 @@ impl DaemonManager {
         project_dir: &str,
         progress: Option<&mpsc::Sender<ServerStartEvent>>,
     ) -> Result<(), String> {
-        let local_config = PathBuf::from(project_dir).join("autofluid_config.toml");
-        if !local_config.exists() {
-            log::warn!(
-                "本地配置文件不存在，跳过服务器配置同步: {}",
-                local_config.display()
-            );
-            return Ok(());
-        }
-
-        let config_bytes = fs::read(&local_config).map_err(|e| {
-            format!(
-                "读取本地配置文件失败: {}, error={}",
-                local_config.display(),
-                e
-            )
-        })?;
-        let command = ServerDaemonSshCommand::from_env(ServerDaemonAction::Start)?;
-        let remote_project_dir = default_server_project_dir();
-        let remote_command = format!(
-            "tmp=$(mktemp {remote_project_dir}/.autofluid_config.toml.XXXXXX) && \
-             cat > \"$tmp\" && mv \"$tmp\" {remote_project_dir}/autofluid_config.toml"
-        );
-
         send_server_start_stage(progress, "正在同步本地配置到服务器...");
-        run_server_config_sync_command(
-            &command.ssh_exe,
-            &command.target,
-            &remote_command,
-            &config_bytes,
-        )?;
-        log::info!(
-            "已同步本地配置到服务器: {} -> {}/autofluid_config.toml",
-            local_config.display(),
-            remote_project_dir
-        );
+        sync_server_config_file(project_dir)?;
         send_server_start_stage(progress, "本地配置已同步到服务器");
         Ok(())
     }
@@ -1251,6 +1218,67 @@ fn daemon_service_unit_name(service_name: &str) -> String {
     } else {
         format!("{service_name}.service")
     }
+}
+
+/// True when this TUI is acting as a frontend for a daemon on another host.
+///
+/// A local server-mode daemon (TUI and daemon on the same machine) has no
+/// explicit SSH target, so its config must be edited in place instead of
+/// being uploaded over SSH.
+pub fn frontend_has_explicit_server_target() -> bool {
+    env_non_empty("AUTOFLUID_SERVER_DAEMON_SSH_TARGET").is_some()
+        || env_non_empty("AUTOFLUID_SERVER_DAEMON_PROJECT_DIR").is_some()
+        || env_non_empty("AUTOFLUID_SERVER_PROJECT_DIR").is_some()
+}
+
+/// Upload the frontend's `autofluid_config.toml` to the remote daemon host.
+///
+/// Returns `Ok(false)` when this process has no explicit remote target (for
+/// example a local daemon), so callers can fall back to a local reload.
+pub fn sync_server_config_for_frontend(project_dir: &str) -> Result<bool, String> {
+    if !is_server_mode() || !frontend_has_explicit_server_target() {
+        return Ok(false);
+    }
+    sync_server_config_file(project_dir)?;
+    Ok(true)
+}
+
+fn sync_server_config_file(project_dir: &str) -> Result<(), String> {
+    let local_config = PathBuf::from(project_dir).join("autofluid_config.toml");
+    if !local_config.exists() {
+        log::warn!(
+            "本地配置文件不存在，跳过服务器配置同步: {}",
+            local_config.display()
+        );
+        return Ok(());
+    }
+
+    let config_bytes = fs::read(&local_config).map_err(|e| {
+        format!(
+            "读取本地配置文件失败: {}, error={}",
+            local_config.display(),
+            e
+        )
+    })?;
+    let command = ServerDaemonSshCommand::from_env(ServerDaemonAction::Start)?;
+    let remote_project_dir = default_server_project_dir();
+    let remote_command = format!(
+        "tmp=$(mktemp {remote_project_dir}/.autofluid_config.toml.XXXXXX) && \
+         cat > \"$tmp\" && mv \"$tmp\" {remote_project_dir}/autofluid_config.toml"
+    );
+
+    run_server_config_sync_command(
+        &command.ssh_exe,
+        &command.target,
+        &remote_command,
+        &config_bytes,
+    )?;
+    log::info!(
+        "已同步本地配置到服务器: {} -> {}/autofluid_config.toml",
+        local_config.display(),
+        remote_project_dir
+    );
+    Ok(())
 }
 
 fn default_server_project_dir() -> String {
@@ -1967,6 +1995,54 @@ mod tests {
         std::env::remove_var("AUTOFLUID_SERVER_DAEMON_SSH_TARGET");
         std::env::remove_var("AUTOFLUID_SSH_EXE");
         std::env::remove_var("AUTOFLUID_POWERSHELL_EXE");
+        std::env::remove_var("AUTOFLUID_SERVER_MODE");
+        let _ = fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn frontend_config_sync_uploads_local_toml_to_server() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::set_var("AUTOFLUID_SERVER_MODE", "server");
+        let project_dir = unique_temp_project_dir();
+        let config_text = "[solver]\nsolver_iteration_count = 321\n";
+        fs::write(project_dir.join("autofluid_config.toml"), config_text)
+            .expect("write local config");
+        let marker = project_dir.join("frontend-config-sync.log");
+        let captured_config = project_dir.join("captured-frontend-config.toml");
+        let ssh_exe = fake_config_sync_ssh_exe(&project_dir, &marker, &captured_config);
+        std::env::set_var("AUTOFLUID_SSH_EXE", &ssh_exe);
+        std::env::set_var("AUTOFLUID_SERVER_DAEMON_SSH_TARGET", "ocar-prod");
+
+        let synced = sync_server_config_for_frontend(project_dir.to_str().expect("utf8 temp path"))
+            .expect("sync frontend config");
+
+        assert!(synced);
+        assert_eq!(
+            normalize_line_endings(
+                &fs::read_to_string(&captured_config).expect("read captured config")
+            ),
+            normalize_line_endings(config_text)
+        );
+
+        std::env::remove_var("AUTOFLUID_SERVER_DAEMON_SSH_TARGET");
+        std::env::remove_var("AUTOFLUID_SSH_EXE");
+        std::env::remove_var("AUTOFLUID_SERVER_MODE");
+        let _ = fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn frontend_config_sync_skips_without_explicit_remote_target() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        std::env::set_var("AUTOFLUID_SERVER_MODE", "server");
+        std::env::remove_var("AUTOFLUID_SERVER_DAEMON_SSH_TARGET");
+        std::env::remove_var("AUTOFLUID_SERVER_DAEMON_PROJECT_DIR");
+        std::env::remove_var("AUTOFLUID_SERVER_PROJECT_DIR");
+        let project_dir = unique_temp_project_dir();
+
+        let synced = sync_server_config_for_frontend(project_dir.to_str().expect("utf8 temp path"))
+            .expect("skip frontend config sync");
+
+        assert!(!synced);
         std::env::remove_var("AUTOFLUID_SERVER_MODE");
         let _ = fs::remove_dir_all(project_dir);
     }

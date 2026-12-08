@@ -3714,7 +3714,10 @@ mpi_bin_dir = "/tmp/mpi"
 
         let specs = workstation_tunnel_specs_for_path(&project_dir);
         assert_eq!(
-            specs.iter().map(|spec| spec.id.as_str()).collect::<Vec<_>>(),
+            specs
+                .iter()
+                .map(|spec| spec.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["WS-B"]
         );
 

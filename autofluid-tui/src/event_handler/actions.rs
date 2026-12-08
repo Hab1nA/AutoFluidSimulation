@@ -84,7 +84,30 @@ pub fn save_settings(
         match ss.save() {
             Ok(()) => {
                 ss.saved = true;
-                if ipc.is_connected() {
+                // In split mode the daemon runs on another host (violet); uploading
+                // the TOML before reload is what actually makes the edit take effect.
+                let project_dir = crate::utils::resolve_project_dir()
+                    .to_string_lossy()
+                    .to_string();
+                let sync_ok = match crate::daemon_mgr::sync_server_config_for_frontend(&project_dir)
+                {
+                    Ok(synced) => {
+                        if synced {
+                            log_buffer.push_info("✅ 配置已同步到服务器".to_string());
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        let message = format!("配置已保存到本机，但同步到服务器失败: {e}");
+                        ss.save_error = Some(message.clone());
+                        log_buffer.push_info(format!("⚠️ {message}"));
+                        state.needs_redraw = true;
+                        false
+                    }
+                };
+                if !sync_ok {
+                    log_buffer.push_info("⚠️ 后台引擎配置未重载，请修复同步后重新保存".to_string());
+                } else if ipc.is_connected() {
                     match rt.block_on(ipc.reload_config()) {
                         Ok(resp) if resp.is_ok() => {
                             log_buffer.push_info("✅ 后台引擎配置已重新加载".to_string());
