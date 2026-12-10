@@ -393,7 +393,7 @@ fn worker_health_is_visible(state: &AppState) -> bool {
     state.health_info.local_worker_online == Some(true)
         && matches!(
             state.health_info.server_to_local_ssh.as_deref(),
-            Some("ok" | "disconnected")
+            Some("ok" | "direct" | "disconnected")
         )
 }
 

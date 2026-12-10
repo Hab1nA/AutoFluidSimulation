@@ -823,6 +823,7 @@ fn ok_label(value: Option<bool>) -> &'static str {
 fn status_label(value: Option<&str>) -> &'static str {
     match value {
         Some("ok") => "OK",
+        Some("direct") => "直连",
         Some("stale") => "旧",
         Some("disconnected") => "断",
         Some(status) if status.starts_with("error:") => "断",
@@ -933,6 +934,18 @@ mod tests {
         assert!(text.contains("引擎:运行中"));
         assert!(text.contains("构型:3"));
         assert!(text.contains("屏障:已通过"));
+    }
+
+    #[test]
+    fn info_bar_text_labels_direct_local_worker_link() {
+        let mut state = AppState::default();
+        state.connected = true;
+        state.health_info.local_worker_online = Some(true);
+        state.health_info.server_to_local_ssh = Some("direct".to_string());
+
+        let text = state.info_bar_text();
+
+        assert!(text.contains("S→L:直连"));
     }
 
     #[test]

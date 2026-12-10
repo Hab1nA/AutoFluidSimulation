@@ -625,6 +625,34 @@ def test_dashboard_health_reports_server_to_local_disconnected_without_reachable
     assert health["server_to_local_ssh"] == "disconnected"
 
 
+def test_dashboard_health_reports_direct_local_worker_without_reverse_tunnel(
+    monkeypatch,
+):
+    from engine.local_worker_registry import LocalWorkerRegistry
+
+    monkeypatch.setattr(
+        daemon_module,
+        "WORKSTATIONS",
+        [{"id": "default"}],
+    )
+    registry = LocalWorkerRegistry(timeout_seconds=90.0, clock=lambda: 100.0)
+    registry.register(
+        "local-pc-01",
+        {"sw": True},
+        network={"ssh_port": 22, "connectivity_mode": "direct"},
+    )
+    daemon = PipelineDaemon.__new__(PipelineDaemon)
+    daemon.local_worker_registry = registry
+    daemon.runner = _Runner({})
+    daemon._config_warnings = []
+
+    health = daemon._build_health_snapshot()
+
+    assert health["local_worker_online"] is True
+    assert health["server_to_local_ssh"] == "direct"
+    assert health["server_to_workstation_ssh"] == "unknown"
+
+
 def test_dashboard_health_keeps_cached_transport_status_unknown(monkeypatch):
     monkeypatch.setattr(
         daemon_module,

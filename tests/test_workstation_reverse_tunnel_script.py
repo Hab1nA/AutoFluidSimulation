@@ -30,7 +30,7 @@ $ErrorActionPreference = "Stop"
 $source = Get-Content -LiteralPath "{script_path}" -Raw
 $match = [regex]::Match(
     $source,
-    '(?s)function Test-RemoteTunnelEndpoint \{{.*?\r?\n\}}\r?\n\r?\nfunction Get-TunnelLogPaths'
+    '(?s)function ConvertTo-WindowsCommandArgument \{{.*?\r?\n\}}\r?\n\r?\nfunction Get-TunnelLogPaths'
 )
 if (-not $match.Success) {{
     throw "Could not extract Test-RemoteTunnelEndpoint"
@@ -61,6 +61,7 @@ Write-Output "probe returned false"
         ],
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=30,
         check=False,
     )

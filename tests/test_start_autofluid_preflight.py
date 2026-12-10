@@ -53,6 +53,7 @@ def test_preflight_remote_shell_arg_escapes_single_quotes(tmp_path: Path) -> Non
         cwd=Path.cwd(),
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=30,
     )
 
@@ -126,6 +127,7 @@ def test_preflight_start_daemon_pipes_remote_command_to_ssh_stdin(tmp_path: Path
         env=env,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=30,
     )
 
@@ -168,6 +170,7 @@ def test_preflight_start_daemon_fails_when_ssh_fails(tmp_path: Path) -> None:
         env=env,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=30,
     )
 

@@ -376,7 +376,7 @@ async fn cmd_worker(
         "start" => cmd_worker_start(ipc, log_buffer).await,
         "stop" => {
             state.confirm_message = Some(
-                "确定要【停止所有 Worker】吗？\n本地 Worker 进程和工作站 SSH 隧道将被关闭！"
+                "确定要【停止所有 Worker】吗？\n本地 Worker 进程和前端托管的 SSH 隧道将被关闭！"
                     .to_string(),
             );
             state.confirm_callback = Some(ConfirmAction::StopWorkers);
@@ -406,9 +406,7 @@ async fn cmd_worker_start(ipc: &mut IpcClient, log_buffer: &mut LogBuffer) -> Co
         log_buffer.push_info("❌ 未连接到后台引擎".to_string());
         return CommandResult::None;
     }
-    log_buffer.push_info(
-        "🔧 正在启动 Worker（建立 SSH 隧道、验证连通性、启动本地 Worker）...".to_string(),
-    );
+    log_buffer.push_info("🔧 正在启动 Worker（验证连通性、启动本地 Worker）...".to_string());
     CommandResult::StartWorkers
 }
 
@@ -604,8 +602,8 @@ const HELP_LINES: &[&str] = &[
     "  daemon start               - 按当前模式启动本地/服务器后台引擎并自动连接",
     "  daemon stop                - 按当前模式停止本地/服务器后台引擎（TUI 继续运行）",
     "  daemon restart             - 按当前模式重启后台引擎（等同于 stop + start）",
-    "  worker start               - 启动所有 Worker（建立 SSH 隧道、启动本地 Worker）",
-    "  worker stop                - 停止所有 Worker（关闭进程和 SSH 隧道）",
+    "  worker start               - 启动 Worker（验证连通性、启动本地 Worker）",
+    "  worker stop                - 停止 Worker（关闭进程和前端托管的 SSH 隧道）",
     "  worker restart             - 重启所有 Worker（等同于 stop + start）",
     "  quit                       - 退出界面（引擎继续运行）",
     "  quit full                  - 完全退出（停止引擎 + 关闭 TUI）",

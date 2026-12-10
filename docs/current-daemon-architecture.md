@@ -1,5 +1,12 @@
 # 当前 Daemon 分布式架构说明
 
+> **2026-12-10 部署更新**：当前生产拓扑是本机（spica）前端 + LocalWorker、
+> violet 作为 daemon 后端、ocar 作为远程工作站。violet 通过 userspace-Tailscale
+> 转发（`127.0.0.1:2222 -> ocar:22`）直连 ocar；LocalWorker 主动连接 violet 的
+> IPC，daemon 不再回连本机，前端也不再维护 S→L（server → local worker）反向
+> SSH 隧道。下文中“ocar 上运行 daemon”和“本地 PC 作为 ocar→工作站跳板”的
+> 描述仅适用于旧部署，阅读时请以本节为准。
+
 > 文档日期：2026-06-20  
 > 适用范围：当前已落地的 daemon 拆分实现  
 > 关联文档：`docs/architecture-refactoring-plan.md`

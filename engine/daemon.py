@@ -862,9 +862,10 @@ class PipelineDaemon:
         env = os.environ.copy()
         env.setdefault("AUTOFLUID_IPC_HOST", str(IPC_CONFIG["host"]))
         env.setdefault("AUTOFLUID_IPC_PORT", str(IPC_CONFIG["port"]))
-        env.setdefault("AUTOFLUID_WORKER_REACHABLE_HOST", "127.0.0.1")
-        env.setdefault("AUTOFLUID_WORKER_SSH_PORT", "2223")
-        env.setdefault("AUTOFLUID_WORKER_CONNECTIVITY_MODE", "reverse_tunnel")
+        env.setdefault("AUTOFLUID_WORKER_CONNECTIVITY_MODE", "direct")
+        if env["AUTOFLUID_WORKER_CONNECTIVITY_MODE"].strip().lower() == "reverse_tunnel":
+            env.setdefault("AUTOFLUID_WORKER_REACHABLE_HOST", "127.0.0.1")
+            env.setdefault("AUTOFLUID_WORKER_SSH_PORT", "2223")
 
         log_path = service_log_file("local-worker", "local_worker_autostart.log")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -1001,7 +1002,7 @@ class PipelineDaemon:
             elif health.get("local_worker_required") is not False:
                 failed += 1
         status = health.get("server_to_local_ssh")
-        if status == "ok":
+        if status in {"ok", "direct"}:
             passed += 1
         elif status in {"disconnected", "error"}:
             failed += 1
@@ -1820,11 +1821,17 @@ class PipelineDaemon:
             if callable(online_workers_fn):
                 online_workers = list(online_workers_fn())
 
-        server_to_local_ssh = "disconnected" if online_workers else "unknown"
+        server_to_local_ssh = "unknown" if not online_workers else "disconnected"
         for worker in online_workers:
             network = worker.get("network", {})
             if not isinstance(network, dict):
                 continue
+            # In the split topology the LocalWorker dials the daemon directly;
+            # there is no server → local SSH link to check.
+            mode = str(network.get("connectivity_mode") or "").strip().lower()
+            if mode and mode != "reverse_tunnel":
+                server_to_local_ssh = "direct"
+                break
             reachable_host = str(network.get("reachable_host") or "").strip()
             ssh_port = network.get("ssh_port")
             if reachable_host and ssh_port:

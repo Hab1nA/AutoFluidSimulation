@@ -27,7 +27,9 @@ $EnvScript = Join-Path $PSScriptRoot "autofluid_env.ps1"
 
 . $EnvScript
 Import-AutoFluidEnv -ProjectDir $ProjectDir
-Assert-AutoFluidServerEndpoint
+# Do not validate the daemon IPC endpoint here: this script only manages SSH
+# tunnels and is also used for legacy loopback/IPC-port-forward deployments.
+# The frontend already validates the daemon endpoint before starting a tunnel.
 
 function Test-TunnelOwnerConfigured {
     if ($OwnerPid -gt 0) {
@@ -167,9 +169,15 @@ function Get-TunnelSshTarget {
         $env:AUTOFLUID_SERVER_HOST,
         $env:AUTOFLUID_IPC_HOST
     )) {
-        if (-not [string]::IsNullOrWhiteSpace($candidate)) {
-            return $candidate
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            continue
         }
+        # Loopback server endpoints usually mean the frontend reaches the
+        # daemon through a local port-forward; they are not SSH targets.
+        if ($candidate -in @("127.0.0.1", "localhost", "::1")) {
+            continue
+        }
+        return $candidate
     }
     return "ocar"
 }

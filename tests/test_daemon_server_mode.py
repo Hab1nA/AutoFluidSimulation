@@ -695,6 +695,10 @@ def test_server_mode_worker_register_configs_unblocks_pipeline_start(monkeypatch
     from engine.daemon import PipelineDaemon
     from engine.local_worker_registry import LocalWorkerRegistry
 
+    # This case exercises the non-server start path; the repository .env may
+    # enable server mode for the real deployment and must not leak in here.
+    monkeypatch.delenv("AUTOFLUID_SERVER_MODE", raising=False)
+
     class _Scheduler:
         is_paused = False
         pipeline_alive = False
@@ -760,7 +764,7 @@ def test_server_mode_worker_register_configs_unblocks_pipeline_start(monkeypatch
     assert daemon.scheduler.thread_was_set is True
 
 
-def test_local_worker_autostart_sets_reverse_tunnel_worker_metadata(monkeypatch, tmp_path) -> None:
+def test_local_worker_autostart_defaults_to_direct_connectivity(monkeypatch, tmp_path) -> None:
     from engine import daemon as daemon_module
     from engine.daemon import PipelineDaemon
     from engine.local_worker_registry import LocalWorkerRegistry
@@ -778,6 +782,14 @@ def test_local_worker_autostart_sets_reverse_tunnel_worker_metadata(monkeypatch,
         return _FakeProcess()
 
     monkeypatch.setenv("AUTOFLUID_SERVER_MODE", "server")
+    for key in (
+        "AUTOFLUID_IPC_HOST",
+        "AUTOFLUID_IPC_PORT",
+        "AUTOFLUID_WORKER_REACHABLE_HOST",
+        "AUTOFLUID_WORKER_SSH_PORT",
+        "AUTOFLUID_WORKER_CONNECTIVITY_MODE",
+    ):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(daemon_module.sys, "platform", "win32")
     monkeypatch.setattr(daemon_module.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(
@@ -806,9 +818,9 @@ def test_local_worker_autostart_sets_reverse_tunnel_worker_metadata(monkeypatch,
     env = kwargs["env"]
     assert env["AUTOFLUID_IPC_HOST"] == "127.0.0.1"
     assert env["AUTOFLUID_IPC_PORT"] == "19527"
-    assert env["AUTOFLUID_WORKER_REACHABLE_HOST"] == "127.0.0.1"
-    assert env["AUTOFLUID_WORKER_SSH_PORT"] == "2223"
-    assert env["AUTOFLUID_WORKER_CONNECTIVITY_MODE"] == "reverse_tunnel"
+    assert env["AUTOFLUID_WORKER_CONNECTIVITY_MODE"] == "direct"
+    assert "AUTOFLUID_WORKER_REACHABLE_HOST" not in env
+    assert "AUTOFLUID_WORKER_SSH_PORT" not in env
 
 
 def test_worker_register_configs_are_idempotent(monkeypatch, tmp_path) -> None:

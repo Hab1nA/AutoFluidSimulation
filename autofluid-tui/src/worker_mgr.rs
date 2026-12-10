@@ -160,8 +160,13 @@ impl WorkerManager {
             return false;
         }
 
-        // 5. 启动服务器到本机的 SSH 反向隧道；此时 LocalWorker PID 已可作为 owner。
-        if !self.start_tunnel(project_dir, log_buffer, "LocalWorker") {
+        // 5. 仅旧版 reverse_tunnel 拓扑需要服务器到本机的 SSH 反向隧道。
+        // 当前拆分拓扑中 LocalWorker 主动连接 daemon IPC，daemon 不再回连本机。
+        if !local_worker_tunnel_required() {
+            log_buffer.push_info(
+                "✅ LocalWorker 通过直达 IPC 连接 daemon，跳过本机反向 SSH 隧道".to_string(),
+            );
+        } else if !self.start_tunnel(project_dir, log_buffer, "LocalWorker") {
             log_buffer.push_info("❌ 本机 SSH 隧道启动失败，已停止 Worker 启动流程".to_string());
             self.rollback_failed_worker_start(log_buffer);
             return false;
@@ -554,12 +559,32 @@ impl WorkerManager {
 
     /// 启动本地 LocalWorker 子进程。
     fn start_local_worker(&mut self, project_dir: &str, log_buffer: &mut LogBuffer) -> bool {
-        // 如果已有进程在运行，先停止
         if self.is_worker_running() {
             log_buffer.push_info("⚠️ 本地 Worker 已在运行中".to_string());
             return true;
         }
         self.worker_process = None;
+
+        // The LocalWorker is intentionally detached across TUI sessions. Reuse
+        // a live worker recorded in the PID file instead of spawning a second
+        // poller for the same worker_id.
+        if let Some(pid) = Self::read_pid_file_for(project_dir, WorkerPidKind::LocalWorker) {
+            if is_pid_alive(pid)
+                && Self::worker_pid_is_owned(
+                    &PathBuf::from(project_dir),
+                    WorkerPidKind::LocalWorker,
+                    pid,
+                )
+            {
+                log::info!("复用已运行的本地 LocalWorker: pid={}", pid);
+                log_buffer.push_info(format!(
+                    "✅ 检测到已运行的本地 Worker (PID: {}), 跳过重复启动",
+                    pid
+                ));
+                self.worker_started_detached = true;
+                return true;
+            }
+        }
 
         let worker_script = PathBuf::from(project_dir).join("main.py");
         if !worker_script.exists() {
@@ -571,10 +596,12 @@ impl WorkerManager {
         }
 
         let python = resolve_python_exe(project_dir);
+        let tunnel_required = local_worker_tunnel_required();
         log::info!(
-            "启动本地 LocalWorker: python={}, script={}",
+            "启动本地 LocalWorker: python={}, script={}, tunnel_required={}",
             python,
-            worker_script.display()
+            worker_script.display(),
+            tunnel_required
         );
 
         let mut cmd = Command::new(&python);
@@ -582,16 +609,23 @@ impl WorkerManager {
             .arg("--worker")
             .current_dir(project_dir)
             .env(
+                "AUTOFLUID_WORKER_CONNECTIVITY_MODE",
+                if tunnel_required {
+                    "reverse_tunnel"
+                } else {
+                    "direct"
+                },
+            )
+            // Keep the legacy reachability metadata for older daemons that
+            // infer S→L health from it; direct mode is authoritative in the
+            // updated daemon health snapshot.
+            .env(
                 "AUTOFLUID_WORKER_REACHABLE_HOST",
                 env_or_default("AUTOFLUID_WORKER_REACHABLE_HOST", "127.0.0.1"),
             )
             .env(
                 "AUTOFLUID_WORKER_SSH_PORT",
                 env_or_default("AUTOFLUID_WORKER_SSH_PORT", "2223"),
-            )
-            .env(
-                "AUTOFLUID_WORKER_CONNECTIVITY_MODE",
-                env_or_default("AUTOFLUID_WORKER_CONNECTIVITY_MODE", "reverse_tunnel"),
             )
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -1096,31 +1130,6 @@ impl WorkerManager {
                         log::warn!("Workstation {} watchdog 卸载失败: {}", spec.id, err);
                         log_buffer.push_info(format!("⚠️ 工作站 {} watchdog 卸载失败", spec.id));
                     }
-                }
-            }
-        }
-
-        {
-            let tunnel_kind = "LocalWorker";
-            let mut cmd = watchdog_uninstall_command(&tunnel_script, "LocalWorker");
-            cmd.current_dir(project_dir);
-            match run_command_with_timeout(&mut cmd, Duration::from_secs(10)) {
-                Ok(output) if output.status.success() => {}
-                Ok(output) => {
-                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    let detail = if stderr.is_empty() { stdout } else { stderr };
-                    log::warn!(
-                        "{} watchdog 卸载失败: status={}, detail={}",
-                        tunnel_kind,
-                        output.status,
-                        detail
-                    );
-                    log_buffer.push_info(format!("⚠️ {} watchdog 卸载失败", tunnel_kind));
-                }
-                Err(err) => {
-                    log::warn!("{} watchdog 卸载失败: {}", tunnel_kind, err);
-                    log_buffer.push_info(format!("⚠️ {} watchdog 卸载失败", tunnel_kind));
                 }
             }
         }
@@ -1765,6 +1774,18 @@ fn is_server_mode() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the legacy server → local-worker reverse SSH tunnel is required.
+///
+/// In the current split topology the LocalWorker dials the daemon IPC endpoint
+/// itself, so the frontend must not depend on a reverse tunnel. Only an
+/// explicit `AUTOFLUID_WORKER_CONNECTIVITY_MODE=reverse_tunnel` re-enables the
+/// legacy path.
+fn local_worker_tunnel_required() -> bool {
+    env_str("AUTOFLUID_WORKER_CONNECTIVITY_MODE")
+        .map(|mode| mode.trim().eq_ignore_ascii_case("reverse_tunnel"))
+        .unwrap_or(false)
+}
+
 fn workstation_tunnel_owner_mode() -> WorkstationTunnelOwner {
     match std::env::var("AUTOFLUID_WORKSTATION_TUNNEL_OWNER")
         .unwrap_or_else(|_| "workstation".to_string())
@@ -2127,7 +2148,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_workers_for_project_uninstalls_tunnel_watchdogs() {
+    fn stop_workers_for_project_does_not_uninstall_frontend_owned_watchdogs() {
         let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
         let project_dir = std::env::temp_dir().join(format!(
             "autofluid-tui-watchdog-cleanup-{}",
@@ -2192,9 +2213,10 @@ mod tests {
         );
 
         assert!(result);
-        let calls = std::fs::read_to_string(&marker).expect("read marker");
-        assert!(calls.contains("-TunnelKind LocalWorker -UninstallWatchdog"));
-        assert!(!calls.contains("-TunnelKind Workstation -UninstallWatchdog"));
+        assert!(
+            !marker.exists(),
+            "worker stop must not manage watchdogs for direct-connected LocalWorkers"
+        );
         std::env::remove_var("AUTOFLUID_POWERSHELL_EXE");
         let _ = std::fs::remove_dir_all(project_dir);
     }
@@ -2411,14 +2433,10 @@ mod tests {
 
         assert!(!result);
         assert!(!owner_marker.exists());
-        let calls = std::fs::read_to_string(&marker_log).expect("read marker log");
+        let calls = std::fs::read_to_string(&marker_log).unwrap_or_default();
         assert!(
-            calls.contains("-TunnelKind LocalWorker -UninstallWatchdog"),
-            "failed worker start should clean local-worker tunnel watchdog state: {calls}"
-        );
-        assert!(
-            !calls.contains("-TunnelKind Workstation -UninstallWatchdog"),
-            "failed worker start must not manage workstation-owned tunnel watchdogs: {calls}"
+            !calls.contains("-UninstallWatchdog"),
+            "failed worker start must not manage frontend-owned tunnel watchdogs: {calls}"
         );
         std::env::remove_var("AUTOFLUID_POWERSHELL_EXE");
         let _ = std::fs::remove_dir_all(project_dir);
@@ -2744,7 +2762,7 @@ mod tests {
         );
 
         assert!(result);
-        let order = wait_for_marker_lines(&marker, 5);
+        let order = wait_for_marker_contains(&marker, "worker 127.0.0.1");
         let lines: Vec<&str> = order.lines().collect();
         let workstation_repair_lines: Vec<&&str> = lines
             .iter()
@@ -2813,6 +2831,161 @@ mod tests {
         std::env::remove_var("AUTOFLUID_WORKER_REACHABLE_HOST");
         std::env::remove_var("AUTOFLUID_WORKER_SSH_PORT");
         std::env::remove_var("AUTOFLUID_WORKER_CONNECTIVITY_MODE");
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn start_workers_in_direct_mode_skips_local_worker_tunnel() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        let project_dir = std::env::temp_dir().join(format!(
+            "autofluid-tui-worker-direct-test-{}",
+            crate::generate_request_id()
+        ));
+        std::fs::create_dir_all(project_dir.join("scripts")).expect("create scripts dir");
+        std::fs::write(
+            project_dir
+                .join("scripts")
+                .join("start_workstation_reverse_tunnel.ps1"),
+            "Write-Host tunnel",
+        )
+        .expect("write tunnel script");
+        std::fs::write(project_dir.join("main.py"), "print('worker')").expect("write main.py");
+        std::fs::write(
+            project_dir.join("autofluid_config.toml"),
+            r#"
+[[workstations]]
+id = "ocar"
+host = "100.116.62.77"
+port = 22
+username = "bh"
+reachable_host = "127.0.0.1"
+reachable_port = 2222
+connectivity_mode = "tailscale"
+working_dir = "D:/work"
+scripts_dir = "D:/work/scripts"
+ref_files_dir = "D:/ref"
+scdoc_dir = "D:/scdoc"
+msh_dir = "D:/msh"
+result_dir = "D:/case"
+flag_dir = "D:/flags"
+conda_env = "pyfluent"
+conda_exe = "conda"
+mpi_bin_dir = "D:/mpi"
+"#,
+        )
+        .expect("write config");
+        let marker = project_dir.join("worker-direct.log");
+        let powershell_exe = fake_argument_marker_exe(&project_dir, "fake_pwsh_direct", &marker);
+        let python_exe = fake_worker_env_marker_exe(&project_dir, "fake_python_direct", &marker);
+        std::env::set_var("AUTOFLUID_POWERSHELL_EXE", &powershell_exe);
+        std::env::set_var("PYTHON", &python_exe);
+        std::env::remove_var("AUTOFLUID_WORKER_REACHABLE_HOST");
+        std::env::remove_var("AUTOFLUID_WORKER_SSH_PORT");
+        std::env::remove_var("AUTOFLUID_WORKER_CONNECTIVITY_MODE");
+        std::env::remove_var("AUTOFLUID_WORKSTATION_TUNNEL_OWNER");
+
+        let mut wm = WorkerManager::new();
+        let mut log_buffer = LogBuffer::new();
+        let result = wm.start_workers_with_prepare(
+            project_dir.to_str().expect("utf8 temp path"),
+            &mut log_buffer,
+            |buffer| {
+                buffer.push_info("daemon prepare".to_string());
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&marker)
+                    .and_then(|mut file| {
+                        use std::io::Write;
+                        writeln!(file, "daemon")
+                    })
+                    .expect("write daemon marker");
+                true
+            },
+        );
+
+        assert!(result);
+        let lines = wait_for_marker_contains(&marker, " direct");
+        assert!(
+            lines
+                .lines()
+                .any(|line| line.starts_with("worker ") && line.ends_with("direct")),
+            "LocalWorker should be started in direct mode: {lines}"
+        );
+        assert!(
+            !lines.contains("-TunnelKind"),
+            "direct mode must not start a local-worker reverse tunnel: {lines}"
+        );
+        assert!(log_buffer
+            .info_messages
+            .iter()
+            .any(|message| message.contains("跳过本机反向 SSH 隧道")));
+
+        let _ = wm.stop_workers_for_project(None, &mut log_buffer);
+        std::env::remove_var("AUTOFLUID_POWERSHELL_EXE");
+        std::env::remove_var("PYTHON");
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn start_local_worker_reuses_detached_worker_pid() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock poisoned");
+        let project_dir = std::env::temp_dir().join(format!(
+            "autofluid-tui-worker-reuse-{}",
+            crate::generate_request_id()
+        ));
+        std::fs::create_dir_all(project_dir.join("data")).expect("create data dir");
+
+        #[cfg(windows)]
+        let fake_python = {
+            let path = project_dir.join("autofluid-fake-python.cmd");
+            std::fs::write(&path, "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n")
+                .expect("write fake python");
+            path
+        };
+        #[cfg(not(windows))]
+        let fake_python = {
+            let path = project_dir.join("autofluid-fake-python");
+            std::fs::write(&path, "#!/bin/sh\nsleep 30\n").expect("write fake python");
+            make_executable(&path);
+            path
+        };
+
+        let mut child = Command::new(&fake_python)
+            .args(["main.py", "--worker"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fake worker");
+        std::fs::write(
+            project_dir.join("data").join("local_worker.pid"),
+            child.id().to_string(),
+        )
+        .expect("write worker pid");
+        std::env::set_var(
+            "PYTHON",
+            project_dir
+                .join("missing-python")
+                .to_string_lossy()
+                .to_string(),
+        );
+
+        let mut wm = WorkerManager::new();
+        let mut log_buffer = LogBuffer::new();
+        let started = wm.start_local_worker(
+            project_dir.to_str().expect("utf8 temp path"),
+            &mut log_buffer,
+        );
+
+        assert!(started);
+        assert!(log_buffer
+            .info_messages
+            .iter()
+            .any(|message| message.contains("跳过重复启动")));
+        assert!(is_pid_alive(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        std::env::remove_var("PYTHON");
         let _ = std::fs::remove_dir_all(project_dir);
     }
 
@@ -3192,12 +3365,15 @@ mod tests {
             result,
             "one failed workstation tunnel should not block worker start"
         );
-        let order = wait_for_marker_lines(&marker, 6);
+        let order = wait_for_marker_contains(&marker, "worker 127.0.0.1");
         assert!(order.contains("-RemoteBindPort 2222"));
         assert!(order.contains("-RemoteBindPort 2224"));
         assert!(order.contains("-RemoteBindPort 2225"));
         assert!(order.contains("daemon"));
-        assert!(order.contains("worker 127.0.0.1 2223 reverse_tunnel"));
+        assert!(
+            order.contains("worker 127.0.0.1 2223 reverse_tunnel"),
+            "worker env marker missing: {order}"
+        );
         assert!(order.contains("-TunnelKind LocalWorker"));
         assert!(log_buffer
             .info_messages
@@ -3224,6 +3400,21 @@ mod tests {
         loop {
             if let Ok(order) = std::fs::read_to_string(marker) {
                 if order.lines().count() >= expected_lines {
+                    return order;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return std::fs::read_to_string(marker).unwrap_or_default();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn wait_for_marker_contains(marker: &std::path::Path, needle: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Ok(order) = std::fs::read_to_string(marker) {
+                if order.contains(needle) {
                     return order;
                 }
             }
