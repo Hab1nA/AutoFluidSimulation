@@ -383,10 +383,11 @@ cargo test
 
 ### 部署状态（2026-12-13 01:35）
 
-- GitHub `main` 已推送到 `5f618df`。
-- violet 已备份 `autofluid_config.toml` 为 `autofluid_config.toml.bak-20261213`，并 `git pull --ff-only` 到 `5f618df`；服务器本地配置修改保留。
+- GitHub `main` 已推送到 `26e461a`（后续文档提交会继续前移）。
+- violet 已备份 `autofluid_config.toml` 为 `autofluid_config.toml.bak-20261213`，并 `git pull --ff-only` 到 `5f618df`/后续文档提交；服务器本地配置修改保留。
 - 用户确认 6004 结果已完成、无需重跑。已停止旧 daemon，将 `6004.solver` 标为 `Completed`、`postprocess` 保持 `Waiting`，清除远程任务/进度，并将引擎置为 `stopped`。
 - 已通过 `/home/xkz/apps/autofluid-ops/stop.sh` + `start.sh` 重启 daemon；新进程 PID 6243，启动时间 2026-12-13 01:38:21。
+- 本机 TUI release 二进制已重新编译：`cargo build --release`，`autofluid-tui/target/release/autofluid-tui.exe` 时间戳 2026-12-13 01:43（旧版为 12-10 20:31）。`target/` 不入库，TUI 快捷方式直接指向该路径；每次 Rust 改动后必须重新 build release，不能只跑 `cargo test/check`。
 - 重启后状态：6001-6003 全部 Completed，6004 solver Completed/postprocess Waiting，`engine_status=stopped`，`config_unverified=true`（server 模式等待 LocalWorker 上报当前 Excel 构型）。
 - 注意：当前 `data/model.xlsx` 仍为 0 构型；在恢复有效设计表并启动 LocalWorker 前，`start` 会被 `config_unverified` 拦截，这是预期的 fail-fast。
 
