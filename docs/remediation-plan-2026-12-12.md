@@ -386,7 +386,7 @@ cargo test
 - GitHub `main` 已推送到 `5f618df`。
 - violet 已备份 `autofluid_config.toml` 为 `autofluid_config.toml.bak-20261213`，并 `git pull --ff-only` 到 `5f618df`；服务器本地配置修改保留。
 - 用户确认 6004 结果已完成、无需重跑。已停止旧 daemon，将 `6004.solver` 标为 `Completed`、`postprocess` 保持 `Waiting`，清除远程任务/进度，并将引擎置为 `stopped`。
-- 已通过 `/home/xkz/apps/autofluid-ops/stop.sh` + `start.sh` 重启 daemon；新进程 PID 5863，启动时间 2026-12-13 01:38:03。
+- 已通过 `/home/xkz/apps/autofluid-ops/stop.sh` + `start.sh` 重启 daemon；新进程 PID 6243，启动时间 2026-12-13 01:38:21。
 - 重启后状态：6001-6003 全部 Completed，6004 solver Completed/postprocess Waiting，`engine_status=stopped`，`config_unverified=true`（server 模式等待 LocalWorker 上报当前 Excel 构型）。
 - 注意：当前 `data/model.xlsx` 仍为 0 构型；在恢复有效设计表并启动 LocalWorker 前，`start` 会被 `config_unverified` 拦截，这是预期的 fail-fast。
 
