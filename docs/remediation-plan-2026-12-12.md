@@ -386,7 +386,7 @@ cargo test
 - GitHub `main` 已推送到 `5f618df`。
 - violet 已备份 `autofluid_config.toml` 为 `autofluid_config.toml.bak-20261213`，并 `git pull --ff-only` 到 `5f618df`；服务器本地配置修改保留。
 - violet daemon 当前仍在跑旧进程：构型 6004 Solver 正在运行（约 716/1000 步），为避免中断求解，未立即重启。
-- 已启动本地守护轮询：等引擎空闲（无 Running/Retrying/UnknownRemote）后自动执行 `/home/xkz/apps/autofluid-ops/stop.sh` + `start.sh`；若期间有新批次启动则继续等待。
+- 已启动本地独立守护轮询（pythonw PID 44536，日志 `%TEMP%\autofluid_wait_restart.log`）：等引擎空闲（无 Running/Retrying/UnknownRemote）后自动执行 `/home/xkz/apps/autofluid-ops/stop.sh` + `start.sh`；若期间有新批次启动则继续等待。
 
 ### 仍未闭环
 
