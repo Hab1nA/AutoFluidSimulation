@@ -909,6 +909,20 @@ class SWExecutor:
                 logger.error(self.last_error)
                 return False
         else:
+            get_all_configs = getattr(self.state, "get_all_configs", None)
+            has_expected_configs = False
+            if callable(get_all_configs):
+                try:
+                    has_expected_configs = bool(get_all_configs())
+                except Exception:
+                    has_expected_configs = False
+            if has_expected_configs:
+                self.last_error = (
+                    f"[SW-DesignTable] Excel 不存在或未配置: {excel_path or '(未配置)'}；"
+                    "当前状态库已有构型，拒绝使用模型内旧设计表导出"
+                )
+                logger.error(self.last_error)
+                return False
             logger.warning(
                 "[SW-DesignTable] Excel 不存在或未配置，跳过构型集合校验: %s",
                 excel_path or "(未配置)",
@@ -924,6 +938,20 @@ class SWExecutor:
             logger.error(self.last_error)
             return False
         expected = {str(config_name) for config_name in configs}
+
+        # Excel 必须仍属于当前状态库对应的构型指纹；运行中被修改时拒绝导出。
+        db_name = os.path.basename(str(getattr(self.state, "db_path", "") or ""))
+        if db_name.startswith("pipeline_state_") and db_name.endswith(".db"):
+            from engine.config_fingerprint import compute_config_fingerprint
+
+            current_fp = compute_config_fingerprint(configs)
+            if db_name != f"pipeline_state_{current_fp}.db":
+                self.last_error = (
+                    "[SW-DesignTable] Excel 构型/参数已变化，与当前状态库 "
+                    f"{db_name} 不一致；请停止流水线并重启以创建新批次"
+                )
+                logger.error(self.last_error)
+                return False
 
         # OpenDoc6 期间 SW 可能回写源 Excel；若发生，恢复快照并中止，
         # 不能用被改写后的表作为校验基线。
@@ -1000,7 +1028,11 @@ class SWExecutor:
                 raise RuntimeError("设计表不支持 EditFeature/UpdateFeature")
             edit_feature()
             design_table.Updatable = False
-            update_feature()
+            updated_feature = update_feature()
+            if updated_feature is False or updated_feature == 0:
+                raise RuntimeError("UpdateFeature 返回 False")
+            if getattr(design_table, "Updatable", False) is not False:
+                raise RuntimeError("Updatable 回读仍为 True")
             logger.info("[SW-DesignTable] 已禁止模型→Excel 反向更新")
         except Exception as e:
             self.last_error = f"[SW-DesignTable] 设置 Updatable=False 失败: {e}"
@@ -1077,8 +1109,12 @@ class SWExecutor:
                     current_bytes = f.read()
             if current_bytes == original_bytes:
                 return True
-            with open(excel_path, "wb") as f:
+            tmp_path = f"{excel_path}.autofluid_restore.tmp"
+            with open(tmp_path, "wb") as f:
                 f.write(original_bytes)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, excel_path)
             logger.warning(
                 "[SW-DesignTable] SolidWorks 修改了源 Excel 参数表，"
                 f"已恢复原始内容: {excel_path}"

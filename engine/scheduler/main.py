@@ -673,11 +673,21 @@ class PipelineScheduler:
                         if remote_status == "unknown":
                             self._record_unknown_remote_status(cn, step, log_prefix)
                             break
+                        if remote_status == "lost":
+                            # 远程任务已丢失：不能拿旧产物当成本次完成，重置重跑。
+                            self.state.set_step_status(cn, step, STATUS_WAITING)
+                            remote_executor.forget_remote_task(
+                                cn,
+                                step,
+                                workstation_id=workstation_id,
+                            )
+                            normal_enqueue.append((cn, step))
+                            break
 
                     # ★ 孤立 RUNNING 检测：Daemon 重启或 stop() 后，
                     #   步骤可能停留在 RUNNING 状态（进程已不存在）。
                     #   检查输出文件：存在则标记完成，否则重置为 Waiting 重新执行。
-                    if self._check_step_output_exists(cn, step, step_dir, scdoc_dir):
+                    if self._outputs_prove_current_attempt(cn, step, step_dir, scdoc_dir):
                         self.state.set_step_status(cn, step, STATUS_COMPLETED)
                         continue
                     else:
@@ -705,7 +715,7 @@ class PipelineScheduler:
                         break
 
                 if status == STATUS_PAUSED:
-                    if step in ("solver", "postprocess"):
+                    if step in ("meshing", "solver", "postprocess"):
                         remote_executor = self.runner.get_remote_executor()
                         workstation_id = self._workstation_for_config(cn)
                         try:
@@ -764,8 +774,17 @@ class PipelineScheduler:
                         if remote_status == "unknown":
                             self._record_unknown_remote_status(cn, step, log_prefix)
                             break
+                        if remote_status == "lost":
+                            self.state.set_step_status(cn, step, STATUS_WAITING)
+                            remote_executor.forget_remote_task(
+                                cn,
+                                step,
+                                workstation_id=workstation_id,
+                            )
+                            priority_enqueue.append((cn, step))
+                            break
 
-                    if self._check_step_output_exists(cn, step, step_dir, scdoc_dir):
+                    if self._outputs_prove_current_attempt(cn, step, step_dir, scdoc_dir):
                         self.state.set_step_status(cn, step, STATUS_COMPLETED)
                         self._forget_completed_remote_task_if_tracked(cn, step)
                         continue
@@ -875,6 +894,30 @@ class PipelineScheduler:
             max_retries,
         )
         return False
+
+    def _outputs_prove_current_attempt(
+        self, cn: int, step: str, step_dir: str, scdoc_dir: str
+    ) -> bool:
+        """产物是否属于本次尝试，而不是上一批次同名文件。"""
+        if not self._check_step_output_exists(cn, step, step_dir, scdoc_dir):
+            return False
+        if step in ("sw", "sc"):
+            return self.sw_phase_handler._local_output_is_newer_than_step(
+                cn,
+                step,
+                self.state.get_step_updated_at(cn, step),
+            )
+        if step == "transfer":
+            # Transfer 没有可持久化的任务元数据，Waiting 恢复不凭文件推断。
+            return False
+        return (
+            self.state.get_remote_task(
+                cn,
+                step,
+                workstation_id=self._workstation_for_config(cn),
+            )
+            is not None
+        )
 
     def _check_step_output_exists(
         self, cn: int, step: str, step_dir: str, scdoc_dir: str

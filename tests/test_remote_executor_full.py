@@ -98,25 +98,30 @@ class TestTransferEdgeCases:
         executor.set_control_events(paused, threading.Event())
         assert executor.execute_transfer(6) is False
 
-    def test_remote_file_exists_skips_upload(self, tmp_path, monkeypatch):
-        """远程文件已存在且大小一致 → 跳过上传（断点续传）。"""
+    def test_remote_same_size_still_uploads(self, tmp_path, monkeypatch):
+        """远程同名文件大小相同也不能跳过：可能来自上一版设计表。"""
         scdoc_dir = tmp_path / "scdoc"
         scdoc_dir.mkdir()
-        (scdoc_dir / "model_gen4_7.scdoc").write_bytes(b"data")
+        scdoc_file = scdoc_dir / "model_gen4_7.scdoc"
+        scdoc_file.write_bytes(b"data")
 
         monkeypatch.setitem(LOCAL_PATHS, "scdoc_dir", str(scdoc_dir))
         monkeypatch.setenv("AUTOFLUID_SCDOC_DIR", str(scdoc_dir))
         monkeypatch.setitem(REMOTE_CONFIG, "scdoc_dir", r"D:\remote")
 
+        uploads: list[tuple[str, str]] = []
+
         class _SSH:
             def get_remote_file_size(self, remote_path: str):
-                return 4  # 远程文件大小与本地一致
+                return 4  # 与本地大小一致，但内容可能不同
 
-            def upload_file(self, *a, **kw):
-                raise AssertionError("should skip upload when remote size matches")
+            def upload_file(self, local_path: str, remote_path: str, **_kwargs) -> bool:
+                uploads.append((local_path, remote_path))
+                return True
 
         executor = RemoteExecutor(_StateRecorder(), lambda: _SSH(), threading.RLock())
         assert executor.execute_transfer(7) is True
+        assert uploads == [(str(scdoc_file), "D:/remote/model_gen4_7.scdoc")]
 
     def test_remote_file_size_mismatch_uploads_again(self, tmp_path, monkeypatch):
         """远程文件大小不一致 → 覆盖上传，避免复用陈旧 SCDOC。"""

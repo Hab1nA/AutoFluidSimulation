@@ -836,24 +836,14 @@ class StateManager:
                         """,
                         (DEFAULT_WORKSTATION_ID, config_name),
                     )
-                # 如果重置了 SW，需谨慎处理 sw_macro_started 标志：
-                # 仅当数据库中不再有任何 SW=Completed 的构型时才清除该标志。
-                # 这样可以避免部分重置（仅重置单个构型）时意外允许全部重跑 SW。
+                # 任何 SW 重置都必须清除 sw_macro_started：SW 阶段本身会跳过
+                # Completed 构型，只重跑 Waiting/Error/Paused 的构型。
+                # 保留 true 会导致被 reset 的构型永远不重跑。
                 if from_step == "sw" or from_step is None:
-                    remaining = conn.execute(
-                        "SELECT COUNT(*) as cnt FROM steps "
-                        "WHERE step_name = 'sw' AND status = ?",
-                        (STATUS_COMPLETED,)
-                    ).fetchone()
-                    if not remaining or remaining["cnt"] == 0:
-                        conn.execute(
-                            "UPDATE engine_state SET value = ? WHERE key = ?",
-                            ("false", "sw_macro_started")
-                        )
-                    else:
-                        logger.debug(
-                            f"仍有 {remaining['cnt'] if remaining else 0} 个构型的 SW=Completed，保持 sw_macro_started=true"
-                        )
+                    conn.execute(
+                        "UPDATE engine_state SET value = ? WHERE key = ?",
+                        ("false", "sw_macro_started")
+                    )
                 if from_step is None or STEP_INDEX.get(from_step, 0) <= STEP_INDEX["solver"]:
                     conn.execute(
                         "DELETE FROM engine_state WHERE key = ?",

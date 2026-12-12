@@ -304,7 +304,7 @@ class PipelineDaemon:
                 configs = read_model_configs(excel_path)
             except FileNotFoundError as e:
                 self._config_load_error = f"Excel 文件未找到: {e}"
-            except (ValueError, OSError) as e:
+            except Exception as e:
                 self._config_load_error = f"Excel 读取失败: {e}"
 
         if self._config_load_error is None and not configs:
@@ -1029,11 +1029,6 @@ class PipelineDaemon:
                 passed += 1
             elif health.get("local_worker_required") is not False:
                 failed += 1
-        status = health.get("server_to_local_ssh")
-        if status in {"ok", "direct"}:
-            passed += 1
-        elif status in {"disconnected", "error"}:
-            failed += 1
         details = health.get("workstation_ssh_details")
         if isinstance(details, dict):
             for status in details.values():
@@ -1115,6 +1110,7 @@ class PipelineDaemon:
                     "流水线已启动，LocalWorker 上报了不同的构型集；"
                     "请重启 Daemon 后再应用新设计表"
                 )
+                self._config_unverified = True
                 logger.warning("[LocalWorker] %s", self._worker_config_error)
             return
         if (
@@ -1775,7 +1771,16 @@ class PipelineDaemon:
         results["registry_cleared"] = True
         state = getattr(self, "state", None)
         delete_all_remote_tasks = getattr(state, "delete_all_remote_tasks", None)
-        if not preserve_remote_tasks and callable(delete_all_remote_tasks):
+        cancelled = results.get("remote_tasks_cancelled")
+        cancel_failed = (
+            isinstance(cancelled, dict) and int(cancelled.get("failed", 0) or 0) > 0
+        )
+        if cancel_failed:
+            logger.warning(
+                "[Worker] 有远程任务取消失败，保留 remote_tasks 元数据以便重试: %s",
+                cancelled,
+            )
+        elif not preserve_remote_tasks and callable(delete_all_remote_tasks):
             delete_all_remote_tasks()
             results["remote_tasks_cleared"] = True
         self._last_worker_ssh_checks = {}

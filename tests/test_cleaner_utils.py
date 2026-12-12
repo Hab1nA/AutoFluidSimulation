@@ -22,6 +22,25 @@ import pytest
 from engine.config import LOCAL_PATHS, REMOTE_CONFIG, STEP_FILE_PATTERNS, WORKSTATIONS
 
 
+@pytest.fixture(autouse=True)
+def _restore_global_config():
+    """隔离其他测试文件对 engine.config 全局对象的真实配置覆盖。"""
+    local_paths = dict(LOCAL_PATHS)
+    remote_config = dict(REMOTE_CONFIG)
+    patterns = dict(STEP_FILE_PATTERNS)
+    workstations = [dict(ws) for ws in WORKSTATIONS]
+    # 不依赖其他测试文件留下的真实 TOML 工作站配置。
+    WORKSTATIONS[:] = [{"id": "default"}]
+    yield
+    LOCAL_PATHS.clear()
+    LOCAL_PATHS.update(local_paths)
+    REMOTE_CONFIG.clear()
+    REMOTE_CONFIG.update(remote_config)
+    STEP_FILE_PATTERNS.clear()
+    STEP_FILE_PATTERNS.update(patterns)
+    WORKSTATIONS[:] = workstations
+
+
 # ====================================================================
 # FileCleaner 测试
 # ====================================================================
@@ -1615,8 +1634,8 @@ class TestExcelReader:
         with pytest.raises(ValueError, match="重复构型编号: 1"):
             read_model_configs(str(excel_file))
 
-    def test_read_empty_rows_stops(self, tmp_path):
-        """遇到空行停止读取。"""
+    def test_read_blank_rows_do_not_truncate_later_configs(self, tmp_path):
+        """中间空行只跳过，不截断后续构型。"""
         try:
             import openpyxl
         except ImportError:
@@ -1631,10 +1650,10 @@ class TestExcelReader:
         ws.append(["", "", "", "", ""])
         ws.append([1, 1.0, 2.0, 3.0, 4.0])
         ws.append([None, None, None, None, None])  # 空行
-        ws.append([99, 9.0, 9.0, 9.0, 9.0])  # 不应被读取
+        ws.append([99, 9.0, 9.0, 9.0, 9.0])  # 空行之后仍应读取
         wb.save(str(excel_file))
         wb.close()
 
         configs = read_model_configs(str(excel_file))
         assert 1 in configs
-        assert 99 not in configs
+        assert 99 in configs

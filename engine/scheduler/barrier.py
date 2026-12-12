@@ -136,6 +136,12 @@ class BarrierCoordinator:
         if not self._all_assignable_configs_assigned():
             return set()
         ready: set[str] = set()
+        get_error_configs = getattr(self.state, "get_error_configs", None)
+        error_configs = (
+            {config_name for config_name, _step, _message in get_error_configs()}
+            if callable(get_error_configs)
+            else set()
+        )
         for workstation_id, config_names in self._configs_by_workstation().items():
             if self._multi_workstation_mode and workstation_id == DEFAULT_WORKSTATION_ID:
                 continue
@@ -148,7 +154,8 @@ class BarrierCoordinator:
             eligible = [
                 config_name
                 for config_name in config_names
-                if statuses.get(config_name) != STATUS_ERROR
+                if config_name not in error_configs
+                and statuses.get(config_name) != STATUS_ERROR
             ]
             if not eligible:
                 continue
@@ -1028,8 +1035,17 @@ class BarrierCoordinator:
         if not all_configs:
             return
 
+        get_error_configs = getattr(self.state, "get_error_configs", None)
+        error_configs = (
+            {config_name for config_name, _step, _message in get_error_configs()}
+            if callable(get_error_configs)
+            else set()
+        )
         has_error = False
         for cn in all_configs:
+            if cn in error_configs:
+                has_error = True
+                continue
             solver_status = self.state.get_step_status(cn, "solver")
             postprocess_status = self.state.get_step_status(cn, "postprocess")
             if solver_status == STATUS_ERROR or postprocess_status == STATUS_ERROR:

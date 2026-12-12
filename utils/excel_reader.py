@@ -43,17 +43,21 @@ def _read_configs_from_workbook(wb) -> dict[int, list[float]]:
     configs: dict[int, list[float]] = {}
 
     # 从第3行开始读取（openpyxl 行号从1开始）
-    for row in ws.iter_rows(min_row=3, values_only=True):
+    for row_index, row in enumerate(
+        ws.iter_rows(min_row=3, values_only=True), start=3
+    ):
+        if all(cell is None for cell in row):
+            # 只跳过真正的空行；中间空行不再截断后续构型。
+            continue
         if row[0] is None:
-            # 遇到空行则停止读取
-            break
-
+            raise ValueError(f"Excel 第{row_index}行构型编号为空")
         try:
             config_name = int(row[0])  # 第1列：构型名称（整数）
             params = [float(row[i]) for i in PARAM_COLUMN_RANGE]  # 第2-5列：参数
         except (ValueError, TypeError, IndexError) as e:
-            logger.warning(f"[Excel] 跳过无效行: {row}, 错误: {e}")
-            continue
+            raise ValueError(
+                f"Excel 第{row_index}行参数无效: {row!r}, 错误: {e}"
+            ) from e
         if config_name in configs:
             raise ValueError(f"Excel 参数表存在重复构型编号: {config_name}")
         configs[config_name] = params

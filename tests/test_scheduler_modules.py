@@ -2414,8 +2414,8 @@ class TestPipelineSchedulerStartRecovery:
             "default",
         )
 
-    def test_resume_scan_paused_remote_solver_with_outputs_forgets_task(self):
-        """Paused Solver 输出已存在时也应清理远程任务元数据。"""
+    def test_resume_scan_paused_remote_solver_with_done_flag_forgets_task(self):
+        """Paused Solver 远程 done flag 完成时应清理远程任务元数据。"""
         self.state.load_configs({1: [1.0, 2.0, 3.0, 4.0]})
         for step in ["sw", "sc", "transfer", "meshing"]:
             self.state.set_step_status(1, step, STATUS_COMPLETED)
@@ -2429,13 +2429,13 @@ class TestPipelineSchedulerStartRecovery:
             error_flag_file="D:/flags/solver_done_1.txt.error",
             started_at=time.time(),
         )
-        self.scheduler._check_step_output_exists = lambda *_args: True
+        self.runner._remote_executor._remote_task_status = "completed"
         self._record_remote_outputs(1, transfer=True, meshing=True)
 
         self.scheduler._resume_paused_steps(log_prefix="[Test]")
 
         assert self.state.get_step_status(1, "solver") == STATUS_COMPLETED
-        assert self.runner._remote_executor._forgotten_remote_tasks == [(1, "solver", "default")]
+        assert (1, "solver", "default") in self.runner._remote_executor._forgotten_remote_tasks
 
     def test_resume_scan_paused_remote_solver_running_marks_running_without_restart(self):
         """Paused Solver 远端仍运行时应回写 Running，避免 UI/DB 卡在 Paused。"""
@@ -4513,7 +4513,7 @@ class TestPipelineDaemonCleanStep:
         assert ok is True
         assert data["overall_ok"] is False
         assert data["status"] == "failed"
-        assert data["summary"]["failed"] == 3
+        assert data["summary"]["failed"] == 2
         assert data["summary"]["warnings"] == 1
 
     def test_check_summary_counts_workstation_health_leaf_items_once(self):
@@ -4545,7 +4545,7 @@ class TestPipelineDaemonCleanStep:
 
         assert ok is True
         assert data["overall_ok"] is False
-        assert data["summary"] == {"passed": 4, "failed": 1, "warnings": 0}
+        assert data["summary"] == {"passed": 3, "failed": 1, "warnings": 0}
     def test_clean_rejects_when_pipeline_running(self):
         from engine.daemon import PipelineDaemon
 

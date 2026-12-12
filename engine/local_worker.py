@@ -76,6 +76,8 @@ class LocalWorker:
         self._config_payload: dict[str, list[float]] | None = None
         self._config_error = ""
         self._config_payload_mtime: float | None = None
+        self._last_config_retry_at = 0.0
+        self._config_registered_once = False
         self._last_heartbeat_at: float | None = None
         self._finished_reports: queue.Queue[dict[str, Any]] = queue.Queue()
         self._pending_reports: list[dict[str, Any]] = []
@@ -121,6 +123,7 @@ class LocalWorker:
             "capabilities": dict(self.config.capabilities),
             "network": dict(self.config.network),
         }
+        self._config_registered_once = True
         config_payload = self._load_config_payload()
         if config_payload:
             params["configs"] = config_payload
@@ -653,10 +656,20 @@ class LocalWorker:
             return None
 
     def _config_file_changed(self) -> bool:
-        """Return True once when the Excel design table mtime changes."""
+        """Return True when configs should be re-read/re-registered."""
+        if self._config_payload is None or self._config_error:
+            if not self._config_registered_once:
+                return False
+            now = time.monotonic()
+            if now - self._last_config_retry_at < 10.0:
+                return False
+            self._last_config_retry_at = now
+            return True
         mtime = self._excel_mtime()
         if mtime is None:
-            return False
+            self._config_payload = None
+            self._config_error = "Excel 文件不可读"
+            return True
         if self._config_payload_mtime is None:
             self._config_payload_mtime = mtime
             return False
@@ -681,7 +694,7 @@ class LocalWorker:
             self._config_error = f"Excel 文件不存在: {excel_path}"
             logger.error("[LocalWorker] %s", self._config_error)
             return None
-        except (OSError, ValueError) as exc:
+        except Exception as exc:
             self._config_error = f"读取 Excel 失败: {excel_path}: {exc}"
             logger.error("[LocalWorker] %s", self._config_error)
             return None

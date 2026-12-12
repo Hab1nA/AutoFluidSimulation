@@ -393,10 +393,15 @@ class RemoteExecutor:
                     if self._check_remote_file(ssh, error_flag_file, quiet=True):
                         return "failed"
                     flag_exists = self._check_remote_file(ssh, flag_file, quiet=True)
-                    if self._solver_outputs_exist(ssh, config_name, workstation_id):
-                        return "completed"
                     if flag_exists:
-                        return "running"
+                        # 只有本次任务写出的 done flag 才能证明旧 cas/dat 属于本次运行。
+                        return (
+                            "completed"
+                            if self._solver_outputs_exist(
+                                ssh, config_name, workstation_id
+                            )
+                            else "running"
+                        )
                 else:
                     if self._check_remote_file(ssh, flag_file, quiet=True):
                         return "completed"
@@ -846,6 +851,22 @@ class RemoteExecutor:
             except Exception:
                 return None
 
+            # 本批次任务已写 .error flag 时，旧产物不能算完成。
+            get_remote_task = getattr(self.state, "get_remote_task", None)
+            if callable(get_remote_task):
+                checked_steps = {"solver" if step == "solverdata" else step for step in output_steps}
+                for step_name in checked_steps:
+                    task = get_remote_task(
+                        config_name, step_name, workstation_id=workstation_id
+                    )
+                    if not task:
+                        continue
+                    error_flag = str(task.get("error_flag_file") or "")
+                    if error_flag and self._check_remote_file(
+                        ssh, error_flag, timeout=timeout, quiet=True
+                    ):
+                        return False
+
             checked_solver_pair = False
             for output_step in output_steps:
                 if output_step == "solver" and not checked_solver_pair:
@@ -1091,15 +1112,10 @@ class RemoteExecutor:
                             )
                         except TypeError:
                             remote_size = ssh.get_remote_file_size(remote_file)
-                    if remote_size == local_size:
-                        logger.info(
-                            f"[Transfer] 远程 SCDOC 已存在 ({remote_size} bytes)，"
-                            f"构型{config_name} 跳过上传"
-                        )
-                        return True
                     if remote_size is not None and remote_size > 0:
+                        # 同名旧 SCDOC 可能来自上一版设计表；大小相同也不能跳过。
                         logger.info(
-                            f"[Transfer] 远程 SCDOC 大小不一致 "
+                            f"[Transfer] 远程已有同名 SCDOC "
                             f"(remote={remote_size}, local={local_size})，"
                             f"构型{config_name} 将重新上传"
                         )
@@ -2469,9 +2485,23 @@ class RemoteExecutor:
             step_name: 步骤名（用于日志）
         """
         task = self._get_remote_task_from_state(config_name, step_name, workstation_id)
-        task_name = self._pop_remote_task(config_name, step_name, workstation_id)
-        self._delete_remote_task_from_state(config_name, step_name, workstation_id)
+        task_name = str((task or {}).get("task_name") or "")
         if not task_name:
+            with self._remote_tasks_lock:
+                task_name = str(
+                    self._remote_tasks.get(
+                        self._remote_task_key(config_name, step_name, workstation_id)
+                    )
+                    or (
+                        self._remote_tasks.get(config_name)
+                        if workstation_id == DEFAULT_WORKSTATION_ID
+                        else ""
+                    )
+                    or ""
+                )
+        if not task_name:
+            self._pop_remote_task(config_name, step_name, workstation_id)
+            self._delete_remote_task_from_state(config_name, step_name, workstation_id)
             logger.debug(f"{self._log_prefix(step_name)} 构型{config_name} 无远程任务记录，跳过终止")
             return True
 
@@ -2481,9 +2511,13 @@ class RemoteExecutor:
                 killed = bool(ssh.kill_remote_task(task_name))
                 if not killed:
                     logger.warning(
-                        f"{self._log_prefix(step_name)} 构型{config_name} 远程任务终止失败: {task_name}"
+                        f"{self._log_prefix(step_name)} 构型{config_name} 远程任务终止失败: {task_name}；"
+                        "保留远程任务元数据以便重试"
                     )
                     return False
+                # 终止成功后才删除元数据；否则下次 start 会重复启动同一任务。
+                self._pop_remote_task(config_name, step_name, workstation_id)
+                self._delete_remote_task_from_state(config_name, step_name, workstation_id)
                 cleanup_fluent = getattr(ssh, "cleanup_fluent_processes_for_task", None)
                 fluent_cleaned = True
                 if step_name in {"solver", "postprocess"} and callable(cleanup_fluent):

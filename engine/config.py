@@ -388,8 +388,10 @@ def _apply_workstation_reachable_env(
     workstation: WorkstationConfig,
     *,
     include_legacy: bool = False,
+    preserve_keys: set[str] | None = None,
 ) -> None:
     """Apply per-workstation server reachability overrides from environment."""
+    preserve_keys = preserve_keys or set()
     token = _workstation_env_token(str(workstation.get("id", DEFAULT_WORKSTATION_ID)))
     env_groups: dict[str, tuple[str, ...]] = {
         "reachable_host": (f"AUTOFLUID_{token}_SSH_REACHABLE_HOST",),
@@ -413,6 +415,9 @@ def _apply_workstation_reachable_env(
         }
 
     for key, env_names in env_groups.items():
+        # TOML 显式值优先；env 只作为缺省回退，避免服务器旧 .env 覆盖设置页。
+        if key in preserve_keys:
+            continue
         env_val = _first_env_value(env_names)
         if env_val is None:
             continue
@@ -905,7 +910,15 @@ def _normalize_workstation_config(raw: dict[str, Any], index: int) -> Workstatio
         merged["password"] = env_password
     if auth_method in {"key", "none"}:
         merged["password"] = ""
-    _apply_workstation_reachable_env(cast(WorkstationConfig, merged))
+    explicit_reachable = {
+        key
+        for key in ("reachable_host", "reachable_port", "connectivity_mode")
+        if str(raw.get(key) or "").strip()
+    }
+    _apply_workstation_reachable_env(
+        cast(WorkstationConfig, merged),
+        preserve_keys=explicit_reachable,
+    )
     for port_key in ("port", "reachable_port"):
         if port_key in merged:
             merged[port_key] = int(merged[port_key])
@@ -948,6 +961,11 @@ def reload_config_from_toml() -> bool:
             IPC_CONFIG.update(cast(IPCConfig, ipc_updates))
         if "step_file_patterns" in toml_data:
             STEP_FILE_PATTERNS.update(toml_data["step_file_patterns"])
+        # 向后兼容：旧格式先应用，新分类段落覆盖同名键。
+        if "engine_config" in toml_data:
+            ENGINE_CONFIG.update(toml_data["engine_config"])
+        if "operation_timeouts" in toml_data:
+            OPERATION_TIMEOUTS.update(toml_data["operation_timeouts"])
         # 新分类格式：按工具维度拆分为 solidworks / spaceclaim / global_settings
         if "solidworks" in toml_data:
             ENGINE_CONFIG.update(
@@ -1005,11 +1023,6 @@ def reload_config_from_toml() -> bool:
                 cast(OperationTimeoutsConfig, {k: v for k, v in toml_data["global_settings"].items()
                  if k in OPERATION_TIMEOUTS})
             )
-        # 向后兼容：旧格式 engine_config / operation_timeouts
-        if "engine_config" in toml_data:
-            ENGINE_CONFIG.update(toml_data["engine_config"])
-        if "operation_timeouts" in toml_data:
-            OPERATION_TIMEOUTS.update(toml_data["operation_timeouts"])
         _apply_env_overrides()
         if not explicit_workstations:
             _sync_default_workstation()

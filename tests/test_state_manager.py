@@ -651,16 +651,17 @@ class TestResetConfigSteps:
             sm.reset_config_steps(1, from_step="sw")
             assert sm.is_sw_macro_started() is False
 
-    def test_reset_sw_keeps_sw_macro_started_when_other_completed(self, monkeypatch, tmp_path):
+    def test_reset_sw_clears_sw_macro_started_even_when_other_completed(
+        self, monkeypatch, tmp_path
+    ):
         with _TmpDB(monkeypatch, tmp_path) as sm:
             sm.load_configs({1: [1.0, 2.0, 3.0, 4.0], 2: [5.0, 6.0, 7.0, 8.0]})
             sm.set_sw_macro_started(True)
             sm.set_step_status(1, "sw", STATUS_COMPLETED)
             sm.set_step_status(2, "sw", STATUS_ERROR, "err")
-            # 仅重置构型 2
+            # 仅重置构型 2；SW 阶段会跳过构型 1 的 Completed，重跑构型 2
             sm.reset_config_steps(2, from_step="sw")
-            # 构型 1 仍有 SW=Completed，标志应保持
-            assert sm.is_sw_macro_started() is True
+            assert sm.is_sw_macro_started() is False
 
     def test_retry_count_reset_to_zero(self, monkeypatch, tmp_path):
         with _TmpDB(monkeypatch, tmp_path) as sm:

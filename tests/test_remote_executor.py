@@ -1082,6 +1082,9 @@ def test_wait_solver_completion_records_remote_error_summary(monkeypatch):
         def delete_remote_file(self, remote_path: str) -> bool:
             return True
 
+        def kill_remote_task(self, task_name: str) -> bool:
+            return True
+
         def cleanup_remote_task_entry(self, task_name: str, pid_file: str | None = None) -> bool:
             return True
 
@@ -1567,7 +1570,7 @@ def test_query_remote_task_status_returns_running_when_task_entry_missing_but_pi
     assert commands == ['tasklist /FI "PID eq 4321" /FO CSV /NH']
 
 
-def test_query_remote_task_status_returns_completed_when_solver_outputs_exist(monkeypatch):
+def test_query_remote_task_status_requires_solver_done_flag(monkeypatch):
     state = _StateRecorder()
     state.remote_tasks[(2, "solver")] = {
         "config_name": 2,
@@ -1590,6 +1593,7 @@ def test_query_remote_task_status_returns_completed_when_solver_outputs_exist(mo
         ) -> bool:
             checked.append((remote_path, quiet))
             return remote_path in {
+                "D:/flags/solver_done_2.txt",
                 "D:/case/model_gen4_2.cas.h5",
                 "D:/case/model_gen4_2.dat.h5",
             }
@@ -1983,6 +1987,9 @@ def test_wait_solver_completion_reads_progress_and_updates_state(monkeypatch):
             return json.dumps(progress_payload)
 
         def delete_remote_file(self, remote_path: str) -> bool:
+            return True
+
+        def kill_remote_task(self, task_name: str) -> bool:
             return True
 
         def cleanup_remote_task_entry(self, task_name: str, pid_file: str | None = None) -> bool:

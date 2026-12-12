@@ -237,6 +237,9 @@ def _find_latest_session_dir(process_type: str) -> str | None:
 
 
 def _show_status() -> None:
+    from engine.config import reload_config_from_toml
+
+    reload_config_from_toml()
     print("=" * 60)
     print("仿真程序运行状态")
     print("=" * 60)
@@ -283,7 +286,9 @@ def _show_status() -> None:
 
 def _run_all_mode() -> None:
     from utils.logger import init_session, build_session_log_dir
+    from engine.config import reload_config_from_toml
 
+    reload_config_from_toml()
     _ensure_dirs()
 
     # ---- 0. 检测是否已有 Daemon 在运行 ----

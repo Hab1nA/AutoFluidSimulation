@@ -1310,6 +1310,27 @@ class TestConfigDictCompleteness:
         assert not missing, f"ENGINE_CONFIG 缺失: {sorted(missing)}"
 
 
+def test_new_sections_override_legacy_engine_config(monkeypatch):
+    """新分类段必须覆盖旧 [engine_config] 的同名键。"""
+    import engine.config as cfg
+
+    monkeypatch.delenv("AUTOFLUID_SOLVER_ITERATION_COUNT", raising=False)
+    original = cfg.ENGINE_CONFIG["solver_iteration_count"]
+    monkeypatch.setattr(
+        cfg,
+        "load_toml_config",
+        lambda _path=None: {
+            "engine_config": {"solver_iteration_count": 1},
+            "solver": {"solver_iteration_count": 777},
+        },
+    )
+    try:
+        assert cfg.reload_config_from_toml() is True
+        assert cfg.ENGINE_CONFIG["solver_iteration_count"] == 777
+    finally:
+        cfg.ENGINE_CONFIG["solver_iteration_count"] = original
+
+
 class TestWorkstationLookup:
     """验证工作站配置查询。"""
 
