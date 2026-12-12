@@ -326,6 +326,47 @@ cargo test
 
 ### 当前质量门结果（2026-12-13）
 
-- Python：`ruff check .` 通过；`mypy .` 通过（107 个源文件）；`pytest tests/` **1397 passed**。
-- Rust：`cargo fmt --check` 通过；`cargo clippy -- -D warnings` 通过；`cargo test` **262 passed**。
+- Python：`ruff check .` 通过；`mypy .` 通过（107 个源文件）；`pytest tests/` **1398 passed**。
+- Rust：`cargo fmt --check` 通过；`cargo clippy -- -D warnings` 通过；`cargo test` **265 passed**。
 - 备份：`AutoFluidSimulation-backups/2026-12-12_pre-remediation`，关键文件 SHA-256 与源文件一致。
+
+## 9. 独立复审后的第二轮修复
+
+两个只读对抗审查子代理分别审查了 Python 与 Rust 改动，确认了以下问题并已修复：
+
+### P0
+
+- **Paused/Running 恢复仍会用旧 SCDOC/msh/cas/dat 标完成**：`_resume_paused_steps` 现在统一走 `_outputs_prove_current_attempt()`：本地 sw/sc 要求 mtime 晚于步骤 `updated_at`，远程步骤要求存在同批次 `remote_tasks` 记录；远程状态查询返回 `lost` 时重置 Waiting 并重新入队，不再回退到文件判定。
+- **Solver 旧结果被判完成**：`query_remote_task_status()` 现在必须先看到本次任务的 done flag，才检查 cas/dat；无 flag 时继续 PID/计划任务探测，最终按 lost/unknown 处理。
+
+### P1
+
+- Transfer 远程同名 SCDOC 不再按“大小相同”跳过，改为强制上传。
+- `check_config_outputs_exist()` 先检查本批次 `error_flag_file`，存在即返回 False。
+- `_prepare_design_table()`：Excel 缺失/未配置且状态库已有构型时 fail fast；Excel 指纹与当前 `pipeline_state_<fp>.db` 不一致时拒绝导出，阻止运行中修改设计表造成混批。
+- 流水线启动后 worker 上报不同构型集时置 `_config_unverified=True`，阻止用旧库继续 start。
+- 任何 SW reset 都清除 `sw_macro_started`，避免单构型 reset 后永远不重跑。
+- 屏障把“任一步骤 Error”的构型视为终态排除；Solver 终态收尾同样按 error configs 判定，避免永久 running。
+- `worker_stop` 在远程任务取消失败时保留 `remote_tasks`；`_kill_remote_task_for_config` 只在 kill 成功后删除元数据。
+- LocalWorker 在 payload 缺失/读取失败时按 10s 节流重试注册，Excel 后出现或 daemon 重启后可自动恢复。
+- `Updatable=False` 后回读确认；`UpdateFeature` 返回 False 时中止。
+- Excel 空行不再截断后续构型；非空但参数无效的行直接报错。
+
+### P2 / 前端
+
+- 设置保存深合并前删除旧工作站已建模字段，清空 reachable_host/reachable_port/connectivity_mode/notes 等能真正落盘；未知字段仍保留。
+- Python 先应用 `[engine_config]/[operation_timeouts]`，新分类段覆盖同名键。
+- 新增工作站 ID 唯一性校验（按 env token 归一化）。
+- 服务器配置合并改为临时文件 + `os.replace` 原子替换。
+- 配置读取失败时 `load_error` 保留并在保存失败提示中显示。
+- PostProcess 字段 0↔1 上下移动会记住上次工作站列。
+- 自检/顶栏 watchdog 文案改为通用“工作站”，不再硬编码 ocar。
+- 健康汇总不再把已隐藏的 S→L 计入 passed/failed。
+
+### 仍未闭环
+
+- 设计表参数级校验：构型名相同、仅参数值变化时，仍依赖 OpenDoc6 前的首选项 + UpdateTable；`IDesignTable.Attach()` 会让 SW 可见，未采用。需真机验证。
+- server 模式子进程被强杀时，Excel 快照只存在内存；持久化快照 + 启动恢复尚未实现。
+- 无 `[[workstations]]` 的 legacy 模式下，设置页仍显示部分不适用字段（写入为空操作），当前生产配置使用 `[[workstations]]`，未阻塞。
+- 服务端 IPC 就绪探测在默认命令下使用前端配置 host；当前部署用 `AUTOFLUID_SERVER_DAEMON_START_CMD` 覆盖，默认路径仍需实机验证。
+- 服务器 violet 的仓库仍有本地 `autofluid_config.toml` 修改且落后若干提交，未自动 pull；部署需先备份/合并再重启 daemon。
