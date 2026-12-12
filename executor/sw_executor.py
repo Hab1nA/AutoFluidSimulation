@@ -838,33 +838,36 @@ class SWExecutor:
         return doc
 
     @staticmethod
-    def _get_design_table(doc: Any) -> Any:  # noqa: ANN401  COM 动态对象
-        """兼容方法/属性两种 COM 形态，返回 IDesignTable 或 None。"""
-        getter = getattr(doc, "GetDesignTable", None)
-        if getter is None:
-            return None
+    def _com_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401  COM 动态对象
+        """读取 COM 属性/方法；属性返回的可调用代理不应被误调用。
+
+        SolidWorks 的部分属性（如 GetDesignTable）返回的是默认 dispatch
+        代理，``callable()`` 为 True，但调用会抛 DISP_E_MEMBERNOTFOUND。
+        """
+        getter = getattr(obj, name, None)
+        if getter is None or not callable(getter):
+            return getter
         try:
-            value = getter() if callable(getter) else getter
+            return getter()
         except TypeError:
-            value = getter
+            return getter
         except Exception as e:
-            logger.debug(f"[SW-DesignTable] GetDesignTable 异常: {e}")
+            text = str(e)
+            if "-2147352573" in text or "找不到成员" in text or "member not found" in text.lower():
+                return getter
+            logger.debug(f"[SW-DesignTable] {name} 异常: {e}")
             return None
+
+    @classmethod
+    def _get_design_table(cls, doc: Any) -> Any:  # noqa: ANN401  COM 动态对象
+        """兼容方法/属性两种 COM 形态，返回 IDesignTable 或 None。"""
+        value = cls._com_attribute(doc, "GetDesignTable")
         return value if value is not None else None
 
-    @staticmethod
-    def _get_configuration_names(doc: Any) -> set[str] | None:  # noqa: ANN401  COM 动态对象
+    @classmethod
+    def _get_configuration_names(cls, doc: Any) -> set[str] | None:  # noqa: ANN401  COM 动态对象
         """读取模型构型名集合；无法可靠读取时返回 None。"""
-        getter = getattr(doc, "GetConfigurationNames", None)
-        if getter is None:
-            return None
-        try:
-            raw = getter() if callable(getter) else getter
-        except TypeError:
-            raw = getter
-        except Exception as e:
-            logger.debug(f"[SW-DesignTable] GetConfigurationNames 异常: {e}")
-            return None
+        raw = cls._com_attribute(doc, "GetConfigurationNames")
         if not isinstance(raw, (tuple, list, set)):
             return None
         return {str(name) for name in raw if name is not None}
@@ -986,16 +989,18 @@ class SWExecutor:
         try:
             source_type = int(getattr(design_table, "SourceType", 0))
         except Exception as e:
-            self.last_error = f"[SW-DesignTable] 无法读取 SourceType: {e}"
-            logger.error(self.last_error)
-            return False
-        if source_type != self._SW_DESIGN_TABLE_SOURCE_LINKED:
-            self.last_error = (
-                f"[SW-DesignTable] 设计表 SourceType={source_type}，"
-                "不是链接设计表；无法从 Excel 刷新"
+            source_type = 0
+            logger.debug(f"[SW-DesignTable] 读取 SourceType 失败: {e}")
+        if source_type not in (
+            self._SW_DESIGN_TABLE_SOURCE_FROM_FILE,
+            self._SW_DESIGN_TABLE_SOURCE_LINKED,
+        ):
+            # 真机实测：链接表在未 Attach 时可能返回 0；用 FileName/LinkToFile
+            # 作为更可靠的链接判定，SourceType 仅记录。
+            logger.warning(
+                "[SW-DesignTable] SourceType=%s，按 FileName/LinkToFile 继续判定",
+                source_type,
             )
-            logger.error(self.last_error)
-            return False
 
         try:
             table_file = str(getattr(design_table, "FileName", "") or "")
@@ -1021,17 +1026,15 @@ class SWExecutor:
             return False
 
         # 禁止模型→Excel 反向更新；必须按 EditFeature → 设置 → UpdateFeature 顺序。
+        # 真机实测 UpdateFeature 可能是 bool 属性而非方法，用 _com_attribute 兼容。
         try:
-            edit_feature = getattr(design_table, "EditFeature", None)
-            update_feature = getattr(design_table, "UpdateFeature", None)
-            if not callable(edit_feature) or not callable(update_feature):
-                raise RuntimeError("设计表不支持 EditFeature/UpdateFeature")
-            edit_feature()
+            self._com_attribute(design_table, "EditFeature")
             design_table.Updatable = False
-            updated_feature = update_feature()
+            updated_feature = self._com_attribute(design_table, "UpdateFeature")
             if updated_feature is False or updated_feature == 0:
                 raise RuntimeError("UpdateFeature 返回 False")
-            if getattr(design_table, "Updatable", False) is not False:
+            current_updatable = getattr(design_table, "Updatable", None)
+            if current_updatable is True or current_updatable == 1:
                 raise RuntimeError("Updatable 回读仍为 True")
             logger.info("[SW-DesignTable] 已禁止模型→Excel 反向更新")
         except Exception as e:

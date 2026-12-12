@@ -38,10 +38,22 @@ def _document_type(model_path: str) -> int:
     return 2 if model_path.lower().endswith(".sldasm") else 1
 
 
+def _com_attribute(obj, name: str):
+    """Read a COM property/method without calling property-returned dispatch proxies."""
+    getter = getattr(obj, name, None)
+    if getter is None or not callable(getter):
+        return getter
+    try:
+        return getter()
+    except Exception as exc:
+        text = str(exc)
+        if "-2147352573" in text or "找不到成员" in text or "member not found" in text.lower():
+            return getter
+        raise
+
+
 def _config_names(doc) -> set[str]:
-    raw = doc.GetConfigurationNames
-    if callable(raw):
-        raw = raw()
+    raw = _com_attribute(doc, "GetConfigurationNames")
     if not isinstance(raw, (tuple, list, set)):
         return set()
     return {str(name) for name in raw if name is not None}
@@ -53,6 +65,11 @@ def main() -> int:
     parser.add_argument("--excel", default=str(LOCAL_PATHS.get("excel") or ""))
     parser.add_argument("--update", action="store_true", help="调用 UpdateTable(All) 后再比较")
     parser.add_argument("--visible", action="store_true", help="显示 SolidWorks 窗口")
+    parser.add_argument(
+        "--allow-empty-excel",
+        action="store_true",
+        help="Excel 为空时仍打开模型做 API 探测（不导出、不保存）",
+    )
     args = parser.parse_args()
 
     if not args.model or not os.path.exists(args.model):
@@ -64,9 +81,11 @@ def main() -> int:
 
     expected = {str(name) for name in read_model_configs(args.excel)}
     print(f"Excel 构型数: {len(expected)}")
-    if not expected:
+    if not expected and not args.allow_empty_excel:
         print("Excel 没有构型数据，无法验证", file=sys.stderr)
         return 2
+    if not expected:
+        print("Excel 为空：仅探测设计表 API，不做构型集合校验")
 
     pythoncom.CoInitialize()
     app = None
@@ -96,10 +115,21 @@ def main() -> int:
             existing = None
         if existing is not None:
             try:
-                app.CloseDoc(existing.GetTitle())
+                dirty = existing.GetSaveFlag()
+            except Exception:
+                dirty = False
+            if dirty is True or dirty == 1:
+                print(
+                    "模型在 SolidWorks 中有未保存修改；请先保存或关闭，探测已中止",
+                    file=sys.stderr,
+                )
+                return 3
+            try:
+                app.CloseDoc(str(_com_attribute(existing, "GetTitle")))
                 print("已关闭同一模型的已打开文档")
             except Exception as exc:
                 print(f"关闭已打开文档失败: {exc}", file=sys.stderr)
+                return 3
 
         errors = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
         warnings = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
@@ -116,9 +146,7 @@ def main() -> int:
             return 1
         print(f"OpenDoc6: errors={errors.value} warnings={warnings.value}")
 
-        design_table = doc.GetDesignTable
-        if callable(design_table):
-            design_table = design_table()
+        design_table = _com_attribute(doc, "GetDesignTable")
         if design_table is None:
             print("模型没有设计表", file=sys.stderr)
             return 1
@@ -128,25 +156,43 @@ def main() -> int:
         except Exception:
             pass
         try:
-            design_table.EditFeature()
+            print(f"FileName={design_table.FileName!r}")
+        except Exception:
+            pass
+        try:
+            print(f"LinkToFile={design_table.LinkToFile!r}")
+        except Exception:
+            pass
+        try:
+            print(f"Updatable={design_table.Updatable!r}")
+        except Exception:
+            pass
+        try:
+            _com_attribute(design_table, "EditFeature")
             design_table.Updatable = False
-            design_table.UpdateFeature()
-            print("已设置 Updatable=False（禁止模型回写 Excel）")
+            updated = _com_attribute(design_table, "UpdateFeature")
+            print(f"Updatable=False UpdateFeature={updated!r}")
+            print(f"Updatable 回读={_com_attribute(design_table, 'Updatable')!r}")
         except Exception as exc:
             print(f"设置 Updatable=False 失败: {exc}", file=sys.stderr)
 
         before = _config_names(doc)
         print(f"模型构型数（更新前）: {len(before)}")
 
-        if args.update:
+        if args.update and expected:
             try:
                 ok = design_table.UpdateTable(_SW_UPDATE_DESIGN_TABLE_ALL, True)
                 print(f"UpdateTable(All) => {ok}")
             except Exception as exc:
                 print(f"UpdateTable 异常: {exc}", file=sys.stderr)
+        elif args.update:
+            print("Excel 为空，跳过 UpdateTable")
 
         after = _config_names(doc)
         print(f"模型构型数（更新后）: {len(after)}")
+        if not expected:
+            print("仅 API 探测完成（Excel 为空，未做构型校验）")
+            return 0
         missing = expected - after
         extra = after - expected
         if missing:
@@ -160,7 +206,7 @@ def main() -> int:
     finally:
         if app is not None and doc is not None:
             try:
-                app.CloseDoc(doc.GetTitle())
+                app.CloseDoc(str(_com_attribute(doc, "GetTitle")))
             except Exception:
                 pass
         if app is not None and previous_pref is not None:

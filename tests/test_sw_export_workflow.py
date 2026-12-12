@@ -987,12 +987,13 @@ class TestDesignTableImportStrategy(unittest.TestCase):
         mock_doc.Extension.SaveAs.assert_not_called()
         self.assertIn("UpdateTable", self.runner._sw_executor.last_error)
 
-    def test_non_linked_design_table_aborts_export(self):
-        """SourceType 不是 Linked 时不能假装设计表已刷新。"""
+    def test_design_table_without_link_to_file_aborts_export(self):
+        """LinkToFile=False 时不能假装设计表已刷新。"""
         mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
         excel_path = os.path.join(self.tmpdir, "params.xlsx")
         self._write_excel(excel_path, [0])
-        self._attach_design_table(mock_doc, excel_path, source_type=2)
+        design_table = self._attach_design_table(mock_doc, excel_path, source_type=2)
+        design_table.LinkToFile = False
         step_dir = os.path.join(self.tmpdir, "step")
         os.makedirs(step_dir)
 
@@ -1000,7 +1001,7 @@ class TestDesignTableImportStrategy(unittest.TestCase):
 
         self.assertFalse(result)
         mock_doc.Extension.SaveAs.assert_not_called()
-        self.assertIn("SourceType", self.runner._sw_executor.last_error)
+        self.assertIn("LinkToFile", self.runner._sw_executor.last_error)
 
     def test_snapshot_changed_during_open_aborts_and_restores(self):
         """OpenDoc6 期间 Excel 被改写时，恢复快照并中止。"""

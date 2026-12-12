@@ -363,9 +363,27 @@ cargo test
 - 自检/顶栏 watchdog 文案改为通用“工作站”，不再硬编码 ocar。
 - 健康汇总不再把已隐藏的 S→L 计入 passed/failed。
 
+### 真机探测结果（2026-12-13 01:27）
+
+在本机 SolidWorks 上运行 `scripts/verify_sw_design_table.py --allow-empty-excel`，结果：
+
+- `OpenDoc6: errors=0 warnings=0`
+- `SourceType=0`（链接表未 Attach 时并不返回 3）
+- `FileName` 与配置的 `data/model.xlsx` 完全一致
+- `LinkToFile=True`
+- `Updatable` 从 `True` 成功改为 `False`，回读 `False`
+- 模型内现有 **5** 个构型；当前 Excel 为 0 构型
+
+据此修正了实现：
+
+- `GetDesignTable`/`GetConfigurationNames` 等 COM 属性可能返回“可调用代理”，直接调用会报 `DISP_E_MEMBERNOTFOUND`；新增 `_com_attribute()`，属性与方法两种形态都能读。
+- `SourceType` 不再作为硬性 3 判定；以 `FileName` 匹配 + `LinkToFile=True` 作为链接表判据（真机 0 也能通过）。
+- `UpdateFeature` 可能是 bool 属性而非方法；改为兼容读取并回读 `Updatable`。
+- 探测脚本增加了 dirty 文档保护和 `--allow-empty-excel`。
+
 ### 仍未闭环
 
-- 设计表参数级校验：构型名相同、仅参数值变化时，仍依赖 OpenDoc6 前的首选项 + UpdateTable；`IDesignTable.Attach()` 会让 SW 可见，未采用。需真机验证。
+- 设计表参数级校验：构型名相同、仅参数值变化时，仍依赖 OpenDoc6 前的首选项 + UpdateTable；`IDesignTable.Attach()` 会让 SW 可见，未采用。需一份有构型的有效 Excel 做完整 `UpdateTable` 验证（当前模型 5 构型、Excel 0 构型，无法比对）。
 - server 模式子进程被强杀时，Excel 快照只存在内存；持久化快照 + 启动恢复尚未实现。
 - 无 `[[workstations]]` 的 legacy 模式下，设置页仍显示部分不适用字段（写入为空操作），当前生产配置使用 `[[workstations]]`，未阻塞。
 - 服务端 IPC 就绪探测在默认命令下使用前端配置 host；当前部署用 `AUTOFLUID_SERVER_DAEMON_START_CMD` 覆盖，默认路径仍需实机验证。
