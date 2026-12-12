@@ -21,7 +21,7 @@ from typing import Callable
 from engine.config import (
     DEFAULT_WORKSTATION_ID,
     STATUS_WAITING, STATUS_RUNNING, STATUS_PAUSED, STATUS_COMPLETED,
-    STATUS_ERROR, STATUS_RETRYING, ENGINE_CONFIG,
+    STATUS_ERROR, STATUS_RETRYING, STATUS_UNKNOWN_REMOTE, ENGINE_CONFIG,
 )
 from engine.state_manager import StateManager
 from executor.remote_executor import RemoteExecutor
@@ -348,9 +348,15 @@ class MeshingMonitor:
 
         generation = self._step_generation(config_name, "meshing")
         workstation_id = self._workstation_for_config(config_name)
+        meshing_status = self.state.get_step_status(config_name, "meshing")
 
-        # ---- 断点续传：检查远程输出是否已存在（复用共享工具函数） ----
-        if self._check_remote_outputs_exist(config_name, workstation_id):
+        # ---- 断点续传：只对“本批次已执行过”的步骤信任已有远程产物 ----
+        if meshing_status in (
+            STATUS_RUNNING,
+            STATUS_PAUSED,
+            STATUS_RETRYING,
+            STATUS_UNKNOWN_REMOTE,
+        ) and self._check_remote_outputs_exist(config_name, workstation_id):
             self.state.set_step_status(config_name, "meshing", STATUS_COMPLETED)
             if self._is_stale_step_result(config_name, "meshing", generation):
                 self._discard_stale_step_result(config_name, "meshing")
@@ -359,7 +365,6 @@ class MeshingMonitor:
             return False
 
         # ---- 检查是否为重启后仍在运行的 Meshing ----
-        meshing_status = self.state.get_step_status(config_name, "meshing")
         if meshing_status == STATUS_RUNNING:
             remote_status = self._remote_executor.query_remote_task_status(
                 config_name,

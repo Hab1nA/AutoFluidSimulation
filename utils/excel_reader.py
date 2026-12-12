@@ -9,6 +9,7 @@ Excel 读取工具 (Excel Reader)
 """
 from __future__ import annotations
 
+import io
 import os
 from utils.logger import setup_logger
 
@@ -36,6 +37,30 @@ def _import_openpyxl():
     return _openpyxl
 
 
+def _read_configs_from_workbook(wb) -> dict[int, list[float]]:
+    """Read configs from an already-open workbook (path or in-memory bytes)."""
+    ws = wb.active
+    configs: dict[int, list[float]] = {}
+
+    # 从第3行开始读取（openpyxl 行号从1开始）
+    for row in ws.iter_rows(min_row=3, values_only=True):
+        if row[0] is None:
+            # 遇到空行则停止读取
+            break
+
+        try:
+            config_name = int(row[0])  # 第1列：构型名称（整数）
+            params = [float(row[i]) for i in PARAM_COLUMN_RANGE]  # 第2-5列：参数
+        except (ValueError, TypeError, IndexError) as e:
+            logger.warning(f"[Excel] 跳过无效行: {row}, 错误: {e}")
+            continue
+        if config_name in configs:
+            raise ValueError(f"Excel 参数表存在重复构型编号: {config_name}")
+        configs[config_name] = params
+        logger.debug(f"[Excel] 读取构型 {config_name}: 参数 = {params}")
+    return configs
+
+
 def read_model_configs(excel_path: str) -> dict[int, list[float]]:
     """
     从 Excel 文件中读取所有构型的参数配置。
@@ -57,30 +82,24 @@ def read_model_configs(excel_path: str) -> dict[int, list[float]]:
     openpyxl = _import_openpyxl()
     logger.info(f"[Excel] 正在读取 Excel 参数表: {excel_path}")
 
-    configs: dict[int, list[float]] = {}
     wb = None
     try:
         wb = openpyxl.load_workbook(excel_path, data_only=True)
-        ws = wb.active
-
-        # 从第3行开始读取（openpyxl 行号从1开始）
-        for row in ws.iter_rows(min_row=3, values_only=True):
-            if row[0] is None:
-                # 遇到空行则停止读取
-                break
-
-            try:
-                config_name = int(row[0])  # 第1列：构型名称（整数）
-                params = [float(row[i]) for i in PARAM_COLUMN_RANGE]  # 第2-5列：参数
-            except (ValueError, TypeError, IndexError) as e:
-                logger.warning(f"[Excel] 跳过无效行: {row}, 错误: {e}")
-                continue
-            if config_name in configs:
-                raise ValueError(f"Excel 参数表存在重复构型编号: {config_name}")
-            configs[config_name] = params
-            logger.debug(f"[Excel] 读取构型 {config_name}: 参数 = {params}")
+        configs = _read_configs_from_workbook(wb)
     finally:
         if wb is not None:
             wb.close()
     logger.info(f"[Excel] 成功读取 {len(configs)} 个构型配置")
     return configs
+
+
+def read_model_configs_from_bytes(data: bytes) -> dict[int, list[float]]:
+    """从内存中的 Excel 字节读取构型，用于设计表打开前快照校验。"""
+    openpyxl = _import_openpyxl()
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        return _read_configs_from_workbook(wb)
+    finally:
+        if wb is not None:
+            wb.close()

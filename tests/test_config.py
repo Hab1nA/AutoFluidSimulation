@@ -1313,6 +1313,22 @@ class TestConfigDictCompleteness:
 class TestWorkstationLookup:
     """验证工作站配置查询。"""
 
+    def test_default_sentinel_resolves_to_single_workstation(self, monkeypatch):
+        """单工作站部署下 default 哨兵应解析到唯一工作站。"""
+        import engine.config as cfg
+
+        monkeypatch.setattr(
+            cfg,
+            "WORKSTATIONS",
+            [{"id": "ocar", "host": "100.116.62.77", "port": 22}],
+        )
+        monkeypatch.delenv("AUTOFLUID_SERVER_MODE", raising=False)
+
+        resolved = cfg.get_workstation_config("default")
+
+        assert resolved["id"] == "ocar"
+        assert resolved["host"] == "100.116.62.77"
+
     def test_get_workstation_config_returns_copy(self, monkeypatch):
         import engine.config as cfg
         from engine.config import WORKSTATIONS

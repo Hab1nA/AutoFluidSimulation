@@ -297,9 +297,9 @@ def check_step_output_exists(
             msh_dir = str(remote_config["msh_dir"]).replace("\\", "/")
             mesh_file = f"{msh_dir}/{mesh_name}"
         try:
-            return _check_remote_file(error_flag) or (
-                mesh_file is not None and _check_remote_file(mesh_file)
-            )
+            if _check_remote_file(error_flag):
+                return False
+            return mesh_file is not None and _check_remote_file(mesh_file)
         except Exception:
             return False
 
@@ -314,7 +314,7 @@ def check_step_output_exists(
         dat_file = f"{result_dir}/{dat_name}" if dat_name else None
         try:
             if _check_remote_file(error_flag):
-                return True
+                return False
             flag_exists = _check_remote_file(flag_file)
             cas_exists = cas_file is not None and _check_remote_file(cas_file)
             dat_exists = dat_file is not None and _check_remote_file(dat_file)
@@ -332,7 +332,9 @@ def check_step_output_exists(
         flag_file = f"{flag_dir}/{flag_name}"
         error_flag = f"{flag_file}.error"
         try:
-            return _check_remote_file(flag_file) or _check_remote_file(error_flag)
+            if _check_remote_file(error_flag):
+                return False
+            return _check_remote_file(flag_file)
         except Exception:
             return False
 

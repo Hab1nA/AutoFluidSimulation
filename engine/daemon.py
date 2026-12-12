@@ -219,6 +219,9 @@ class PipelineDaemon:
         self.local_worker_registry = LocalWorkerRegistry()
         self.local_worker_adapter = LocalWorkerAdapter(self.local_worker_registry)
         self._config_load_error: str | None = None
+        self._config_unverified = False
+        self._config_source = ""
+        self._worker_config_error = ""
         self._worker_config_fingerprint: str | None = None
         self._local_worker_process: subprocess.Popen | None = None
         self._local_worker_last_start_attempt = 0.0
@@ -265,15 +268,16 @@ class PipelineDaemon:
         logger.info("PipelineDaemon 启动中...")
         logger.info("=" * 60)
 
-        # ---- 0. 进程锁 ----
+        # ---- 0. 先加载 TOML/env，确保进程锁检查使用实际 IPC 端点 ----
+        from engine.config import reload_config_from_toml
+        reload_config_from_toml()
+
+        # ---- 0.5 进程锁 ----
         if not acquire_process_lock():
             logger.error("进程锁获取失败，退出启动")
             self._running = False
             return
 
-        # ---- 0.5 加载 TOML 配置 & 验证 ----
-        from engine.config import reload_config_from_toml
-        reload_config_from_toml()
         ensure_directories()
         config_issues = validate_config_details()
         self._config_warnings = [issue.message for issue in config_issues]
@@ -292,7 +296,10 @@ class PipelineDaemon:
         fingerprint: str | None = None
         if is_server_mode():
             self._config_load_error = "ServerMode 等待 LocalWorker 提供构型数据"
+            self._config_unverified = True
+            self._config_source = "pending_worker"
         else:
+            self._config_source = "excel"
             try:
                 configs = read_model_configs(excel_path)
             except FileNotFoundError as e:
@@ -319,6 +326,10 @@ class PipelineDaemon:
                 )
                 db_path = recovered_db_path
                 self._config_load_error = None
+                # 恢复库只作为“待验证缓存”：必须等 LocalWorker 上报当前
+                # 设计表构型并按 fingerprint 校验后，才允许 start。
+                self._config_unverified = True
+                self._config_source = "recovered_db"
                 logger.info(f"状态数据库: {db_path}")
             else:
                 logger.warning(
@@ -326,6 +337,8 @@ class PipelineDaemon:
                     self._config_load_error,
                 )
                 db_path = None
+                self._config_unverified = True
+                self._config_source = "none"
         else:
             fingerprint = compute_config_fingerprint(configs)
             db_path = get_db_path_for_fingerprint(fingerprint)
@@ -656,7 +669,10 @@ class PipelineDaemon:
         - stopped / 其他 → 全新启动
         """
         if self.state is None or self.scheduler is None:
-            raise RuntimeError("Daemon 组件未初始化，请先调用 start()")
+            detail = getattr(self, "_worker_config_error", "") or (
+                "状态库尚未初始化；请确认 LocalWorker 在线并上报有效构型"
+            )
+            return False, None, f"不能启动流水线: {detail}"
         config_load_error = getattr(self, "_config_load_error", None)
         if config_load_error:
             if is_server_mode():
@@ -665,6 +681,18 @@ class PipelineDaemon:
                 False,
                 None,
                 f"server 模式下构型数据未就绪，不能启动流水线: {config_load_error}",
+            )
+        if getattr(self, "_config_unverified", False):
+            if is_server_mode():
+                self._ensure_local_worker_autostarted()
+            detail = getattr(self, "_worker_config_error", "") or (
+                "当前状态库来自恢复缓存，尚未与 LocalWorker 上报的设计表构型校验"
+            )
+            return (
+                False,
+                None,
+                f"构型配置尚未验证，不能启动流水线: {detail}。"
+                "请确认 LocalWorker 在线且 Excel 设计表可读后重试",
             )
         engine_status = self.state.get_engine_status()
 
@@ -1043,28 +1071,62 @@ class PipelineDaemon:
             remote_addr=str(remote_addr) if remote_addr else None,
         )
         worker_configs = params.get("configs")
+        config_error = params.get("config_error")
+        if isinstance(config_error, str) and config_error.strip():
+            self._worker_config_error = config_error.strip()
+            self._config_unverified = True
+            self._config_load_error = None
+            logger.warning(
+                "[LocalWorker] 构型数据不可用，禁止启动流水线: %s",
+                self._worker_config_error,
+            )
         if isinstance(worker_configs, dict):
             try:
                 self._load_configs_from_worker(worker_configs)
             except ValueError as e:
-                return False, None, f"LocalWorker 构型数据无效: {e}"
+                self._worker_config_error = f"LocalWorker 构型数据无效: {e}"
+                self._config_unverified = True
+                return False, None, self._worker_config_error
             self._refresh_workstation_ssh_checks(connect=False)
+        elif not getattr(self, "_worker_config_error", "") and getattr(
+            self, "_config_unverified", False
+        ):
+            self._worker_config_error = "LocalWorker 未上报构型数据"
         return True, worker, "LocalWorker 已注册"
 
     def _load_configs_from_worker(self, raw_configs: dict[Any, Any]) -> None:
         """Initialize server-mode state from LocalWorker-provided Excel configs."""
-        if self._pipeline_ever_started:
-            return
         configs = self._coerce_worker_configs(raw_configs)
         fingerprint = compute_config_fingerprint(configs)
         db_path = get_db_path_for_fingerprint(fingerprint)
+        same_db = (
+            self.state is not None
+            and getattr(self.state, "db_path", None) == db_path
+        )
+        if self._pipeline_ever_started:
+            if same_db:
+                self._config_unverified = False
+                self._config_source = "worker"
+                self._worker_config_error = ""
+                self._config_load_error = None
+                logger.info("[LocalWorker] 构型集与当前状态库一致，配置已验证")
+            else:
+                self._worker_config_error = (
+                    "流水线已启动，LocalWorker 上报了不同的构型集；"
+                    "请重启 Daemon 后再应用新设计表"
+                )
+                logger.warning("[LocalWorker] %s", self._worker_config_error)
+            return
         if (
             getattr(self, "_worker_config_fingerprint", None) == fingerprint
-            and self.state is not None
-            and getattr(self.state, "db_path", None) == db_path
+            and same_db
         ):
+            self._config_unverified = False
+            self._config_source = "worker"
+            self._worker_config_error = ""
+            self._config_load_error = None
             return
-        if self.state is None or getattr(self.state, "db_path", None) != db_path:
+        if not same_db:
             self.state = StateManager(db_path=db_path)
             self.runner = TaskRunner(
                 self.state,
@@ -1074,6 +1136,9 @@ class PipelineDaemon:
         self.state.load_configs(configs)
         self._assign_config_workstations()
         self._config_load_error = None
+        self._config_unverified = False
+        self._config_source = "worker"
+        self._worker_config_error = ""
         self._worker_config_fingerprint = fingerprint
         logger.info(
             "[LocalWorker] 已从 worker 注册信息同步 %d 个构型，状态数据库: %s",
@@ -1679,9 +1744,22 @@ class PipelineDaemon:
         results: dict[str, Any] = {
             "ssh_disconnected": [],
             "registry_cleared": False,
+            "remote_tasks_cancelled": None,
             "remote_tasks_cleared": False,
         }
         self._stop_workstation_ssh_health_monitor()
+
+        # 先取消远程任务，再断开 SSH；否则 Fluent 会继续写同一输出目录。
+        if not preserve_remote_tasks and self.runner is not None:
+            try:
+                remote_executor = self.runner.get_remote_executor()
+                cancel_tasks = getattr(
+                    remote_executor, "cancel_all_tracked_remote_tasks", None
+                )
+                if callable(cancel_tasks):
+                    results["remote_tasks_cancelled"] = cancel_tasks()
+            except Exception as e:
+                logger.warning("[Worker] 取消远程任务异常: %s", e)
 
         # 断开 TaskRunner 的所有 SSH 连接
         if self.runner is not None:
@@ -1786,6 +1864,11 @@ class PipelineDaemon:
                 "daemon_started_at_display": started_at_display,
                 "daemon_uptime_seconds": uptime_seconds,
                 "config_load_error": getattr(self, "_config_load_error", None),
+                "config_unverified": bool(
+                    getattr(self, "_config_unverified", False)
+                ),
+                "config_source": getattr(self, "_config_source", ""),
+                "worker_config_error": getattr(self, "_worker_config_error", ""),
                 "solver_progress": None,
                 "solver_progress_by_config": {},
             }
@@ -1807,6 +1890,11 @@ class PipelineDaemon:
             "daemon_started_at_display": started_at_display,
             "daemon_uptime_seconds": uptime_seconds,
             "config_load_error": getattr(self, "_config_load_error", None),
+            "config_unverified": bool(
+                getattr(self, "_config_unverified", False)
+            ),
+            "config_source": getattr(self, "_config_source", ""),
+            "worker_config_error": getattr(self, "_worker_config_error", ""),
             "solver_progress": self.state.get_solver_progress(),
             "solver_progress_by_config": solver_progress_by_config,
         }

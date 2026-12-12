@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 from engine.config import (
     LOCAL_PATHS, ENGINE_CONFIG,
     OPERATION_TIMEOUTS,
-    STATUS_COMPLETED, STATUS_ERROR, get_step_filename,
+    STATUS_RUNNING, STATUS_COMPLETED, STATUS_ERROR, get_step_filename,
 )
 from utils.logger import setup_logger
 
@@ -54,6 +54,15 @@ class SWExecutor:
     # swSaveAsVersion_e / swSaveAsOptions_e (用于直接 COM 导出 STEP，替代宏文件)
     _SW_SAVE_AS_CURRENT_VERSION = 0   # swSaveAsCurrentVersion
     _SW_SAVE_AS_OPTIONS_SILENT = 1    # swSaveAsOptions_Silent
+    # swUserPreferenceIntegerValue_e.swExternalReferencesUpdateOutOfDateLinkedDesignTable
+    _SW_PREF_UPDATE_OUT_OF_DATE_LINKED_DESIGN_TABLE = 214
+    # swExternalReferencesUpdateOutOfDateLinkedDesignTable_e.swUpdateDesignTable_Model
+    _SW_UPDATE_DESIGN_TABLE_MODEL = 1
+    # swDesignTableUpdateOptions_e.swUpdateDesignTableAll
+    _SW_UPDATE_DESIGN_TABLE_ALL = 2
+    # swDesignTableSourceTypes_e
+    _SW_DESIGN_TABLE_SOURCE_FROM_FILE = 2
+    _SW_DESIGN_TABLE_SOURCE_LINKED = 3
 
     def __init__(self, state_manager: StateManager):
         """初始化 SW 执行器。
@@ -73,6 +82,8 @@ class SWExecutor:
         self._final_cleanup_done = False
         self.last_error = ""
         self._last_open_error: Exception | None = None
+        self._design_table_checked = False
+        self._pending_design_table_snapshot: tuple[str, bytes] | None = None
 
     def set_control_events(
         self,
@@ -121,6 +132,45 @@ class SWExecutor:
         return False
 
     def _export_sw_per_config_admitted(self, config_name: int) -> bool:
+        """导出单个构型，并在打开/导出全过程保护源 Excel 设计表。"""
+        if not self._recover_pending_design_table_snapshot():
+            return False
+        snapshot = self._capture_design_table_snapshot()
+        result = False
+        try:
+            result = self._export_sw_per_config_admitted_impl(config_name, snapshot)
+        finally:
+            if not self._restore_design_table_snapshot(snapshot):
+                # 恢复失败时保留快照，下一次调用先恢复再允许任何导出，
+                # 防止把已被 SW 改写的 Excel 当成新基线。
+                self._pending_design_table_snapshot = snapshot
+                self._design_table_checked = False
+                result = False
+        return result
+
+    def _recover_pending_design_table_snapshot(self) -> bool:
+        """上一次恢复失败时，先完成恢复，禁止在污染的表上继续导出。"""
+        pending = getattr(self, "_pending_design_table_snapshot", None)
+        if pending is None:
+            return True
+        if not self._restore_design_table_snapshot(pending):
+            self.last_error = (
+                f"{self.last_error}；源 Excel 仍无法恢复，已拒绝继续导出"
+                if self.last_error
+                else "源 Excel 仍无法恢复，已拒绝继续导出"
+            )
+            logger.error(self.last_error)
+            return False
+        self._pending_design_table_snapshot = None
+        self._design_table_checked = False
+        logger.info("[SW-DesignTable] 待恢复的源 Excel 已恢复，继续导出")
+        return True
+
+    def _export_sw_per_config_admitted_impl(
+        self,
+        config_name: int,
+        design_table_snapshot: tuple[str, bytes] | None = None,
+    ) -> bool:
         """导出单个构型的 STEP 文件（供 RetryManager 调用）。
 
         执行流程：
@@ -178,10 +228,8 @@ class SWExecutor:
                         doc = recovered_doc
                 if doc is None:
                     return self._fail(f"[SW] 构型{config_name}: 无法打开模型")
-                logger.info(
-                    "[SW] 模型已打开；使用模型内已链接设计表，"
-                    "不主动导入 Excel 或批量写入参数"
-                )
+                if not self._prepare_design_table(doc, design_table_snapshot):
+                    return False
                 self._cached_sw_app = sw_app
                 self._cached_doc = doc
                 cache_ready = True
@@ -216,16 +264,13 @@ class SWExecutor:
         except OSError as e:
             return self._fail(f"[SW] 无法创建 STEP 输出目录: {step_dir}: {e}")
 
-        # ---- 检查文件是否已存在（断点续传 / 之前批次已成功） ----
         filename = get_step_filename("sw", config_name)
         if not filename:
             return self._fail(f"[SW] 构型{config_name}: 无法生成 STEP 文件名")
         filepath = os.path.join(step_dir, filename)
-        if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
-            logger.info(
-                f"[SW] 构型{config_name}: STEP 文件已存在，跳过导出"
-            )
-            return True
+
+        # 已存在的同名 STEP 不能作为跳过依据：它可能来自另一版设计表，
+        # 也可能与当前构型参数不一致。是否跳过由调度器的 Completed 状态决定。
 
         # ---- 暂停/停止检查 ----
         if self._paused_event is not None and self._paused_event.is_set():
@@ -242,15 +287,21 @@ class SWExecutor:
 
         logger.info(f"[SW] 构型{config_name}: 开始导出 STEP...")
         cn_str = str(config_name)
-        design_table_snapshot = self._capture_design_table_snapshot()
 
         try:
-            doc.ShowConfiguration2(cn_str)
+            switched = doc.ShowConfiguration2(cn_str)
         except Exception as e:
             self.disconnect_sw_cached()
             return self._fail(
                 f"[SW] 构型{config_name}: ShowConfiguration2 失败 "
                 f"({type(e).__name__}: {e})"
+            )
+        if switched is False or switched == 0:
+            # 不能继续：当前激活构型仍是上一个构型，SaveAs 会导出错误几何。
+            self.disconnect_sw_cached()
+            return self._fail(
+                f"[SW] 构型{config_name}: 模型内不存在该构型，"
+                "设计表可能未同步；已中止导出以避免写错 STEP"
             )
 
         # 重建
@@ -325,9 +376,6 @@ class SWExecutor:
                 )
                 self._terminate_sw_processes()
             return False
-        finally:
-            if not self._restore_design_table_snapshot(design_table_snapshot):
-                return False
 
     def disconnect_sw_cached(self) -> None:
         """清理通过 export_sw_per_config 缓存的 SW 连接。"""
@@ -335,6 +383,8 @@ class SWExecutor:
         doc = self._cached_doc
         self._cached_sw_app = None
         self._cached_doc = None
+        # 连接断开后模型会被重新打开，设计表必须重新校验。
+        self._design_table_checked = False
 
         if sw_app is None and doc is None:
             self._uninitialize_com_if_needed()
@@ -611,6 +661,107 @@ class SWExecutor:
         except Exception as e:
             logger.debug(f"[SW-COM] 设置恢复打开隐藏窗口失败: {e}")
 
+    def _apply_design_table_update_preference(self, sw_app: Any) -> int | None:  # noqa: ANN401  COM 动态对象
+        """让 SolidWorks 在打开过期链接设计表时自动用 Excel 更新模型。"""
+        try:
+            previous = sw_app.GetUserPreferenceIntegerValue(
+                self._SW_PREF_UPDATE_OUT_OF_DATE_LINKED_DESIGN_TABLE
+            )
+        except Exception as e:
+            logger.debug(f"[SW-DesignTable] 读取链接设计表更新首选项失败: {e}")
+            return None
+
+        try:
+            applied = sw_app.SetUserPreferenceIntegerValue(
+                self._SW_PREF_UPDATE_OUT_OF_DATE_LINKED_DESIGN_TABLE,
+                self._SW_UPDATE_DESIGN_TABLE_MODEL,
+            )
+            if applied is False or applied == 0:
+                logger.error(
+                    "[SW-DesignTable] 设置“过期链接设计表→用 Excel 更新模型”失败"
+                )
+                return None
+            else:
+                logger.info(
+                    "[SW-DesignTable] 已设置打开时用 Excel 更新设计表 (pref 214: %s -> %s)",
+                    previous,
+                    self._SW_UPDATE_DESIGN_TABLE_MODEL,
+                )
+        except Exception as e:
+            logger.warning(f"[SW-DesignTable] 设置链接设计表更新首选项异常: {e}")
+            return None
+        return previous if isinstance(previous, int) else None
+
+    def _restore_design_table_update_preference(
+        self,
+        sw_app: Any,
+        previous: int | None,  # noqa: ANN401  COM 动态对象
+    ) -> None:
+        """恢复 SolidWorks 原有的链接设计表更新首选项。"""
+        if previous is None:
+            return
+        try:
+            sw_app.SetUserPreferenceIntegerValue(
+                self._SW_PREF_UPDATE_OUT_OF_DATE_LINKED_DESIGN_TABLE,
+                previous,
+            )
+        except Exception as e:
+            logger.debug(f"[SW-DesignTable] 恢复链接设计表更新首选项失败: {e}")
+
+    @staticmethod
+    def _close_open_model_for_fresh_load(sw_app: Any, sw_model: str) -> bool:  # noqa: ANN401  COM 动态对象
+        """关闭已打开的同一模型，确保 OpenDoc6 重新读取设计表。
+
+        Returns:
+            True 表示可以继续打开（原本未打开，或已成功关闭）；
+            False 表示模型仍处于打开状态，继续导出可能使用旧设计表。
+        """
+        getter = getattr(sw_app, "GetOpenDocumentByName", None)
+        if not callable(getter):
+            logger.warning(
+                "[SW-DesignTable] SolidWorks 不支持 GetOpenDocumentByName，"
+                "无法确认模型是否已关闭"
+            )
+            return True
+        try:
+            existing = getter(sw_model)
+        except Exception as e:
+            logger.error(f"[SW-DesignTable] 查询已打开模型失败: {e}")
+            return False
+        if existing is None:
+            return True
+        try:
+            dirty = existing.GetSaveFlag()
+        except Exception:
+            dirty = False
+        if dirty is True or dirty == 1:
+            # 流水线对模型文件是独占使用；关闭会丢弃未保存修改。
+            # 这里保留警告而不是失败，否则上一次预检写入的 Updatable=False
+            # 会让同一个模型在后续构型中永远无法关闭/重开。
+            logger.warning(
+                "[SW-DesignTable] 模型有未保存修改，关闭时将丢弃（流水线独占模型文件）"
+            )
+        try:
+            title = existing.GetTitle()
+        except Exception:
+            title = os.path.basename(sw_model)
+        try:
+            sw_app.CloseDoc(title)
+            logger.info(f"[SW-DesignTable] 已关闭已打开模型以重新读取设计表: {title}")
+        except Exception as e:
+            logger.error(
+                f"[SW-DesignTable] 关闭已打开模型失败，无法保证设计表刷新: {e}"
+            )
+            return False
+        try:
+            still_open = getter(sw_model)
+        except Exception:
+            still_open = None
+        if still_open is not None:
+            logger.error("[SW-DesignTable] 关闭后模型仍处于打开状态，无法保证刷新")
+            return False
+        return True
+
     def _open_sw_model(self, sw_app: Any, sw_model: str, doc_type: int) -> Any:  # noqa: ANN401  COM 动态对象
         """通过 OpenDoc6 打开 SW 模型文件并验证 COM 代理有效性。"""
         import win32com.client
@@ -621,11 +772,28 @@ class SWExecutor:
         open_errors = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
         open_warnings = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
 
+        if not self._close_open_model_for_fresh_load(sw_app, sw_model):
+            self._last_open_error = RuntimeError(
+                "无法关闭已打开的模型，设计表可能未刷新"
+            )
+            logger.error("[SW-COM] 无法关闭已打开的模型，中止打开以避免使用旧设计表")
+            return None
+        previous_preference = self._apply_design_table_update_preference(sw_app)
+        if previous_preference is None:
+            self._last_open_error = RuntimeError(
+                "无法设置链接设计表更新首选项"
+            )
+            logger.error(
+                "[SW-COM] 无法设置链接设计表更新首选项，中止打开以避免使用旧设计表"
+            )
+            return None
         try:
+            # 设计表刷新需要文档可写；源 Excel 由 Updatable=False + 字节快照
+            # 保护，模型本身只导出 STEP，不会调用 Save 写回 .SLDPRT。
             doc = sw_app.OpenDoc6(
                 sw_model,
                 doc_type,
-                self._SW_OPEN_SILENT | self._SW_OPEN_READONLY,
+                self._SW_OPEN_SILENT,
                 "",
                 open_errors,
                 open_warnings,
@@ -645,6 +813,8 @@ class SWExecutor:
                 f"[SW-COM] OpenDoc6 异常 ({type(open_err).__name__}: {open_err})"
             )
             return None
+        finally:
+            self._restore_design_table_update_preference(sw_app, previous_preference)
 
         if doc is None:
             logger.error(
@@ -666,6 +836,221 @@ class SWExecutor:
 
         logger.info(f"[SW-COM] 模型已打开: {os.path.basename(sw_model)}")
         return doc
+
+    @staticmethod
+    def _get_design_table(doc: Any) -> Any:  # noqa: ANN401  COM 动态对象
+        """兼容方法/属性两种 COM 形态，返回 IDesignTable 或 None。"""
+        getter = getattr(doc, "GetDesignTable", None)
+        if getter is None:
+            return None
+        try:
+            value = getter() if callable(getter) else getter
+        except TypeError:
+            value = getter
+        except Exception as e:
+            logger.debug(f"[SW-DesignTable] GetDesignTable 异常: {e}")
+            return None
+        return value if value is not None else None
+
+    @staticmethod
+    def _get_configuration_names(doc: Any) -> set[str] | None:  # noqa: ANN401  COM 动态对象
+        """读取模型构型名集合；无法可靠读取时返回 None。"""
+        getter = getattr(doc, "GetConfigurationNames", None)
+        if getter is None:
+            return None
+        try:
+            raw = getter() if callable(getter) else getter
+        except TypeError:
+            raw = getter
+        except Exception as e:
+            logger.debug(f"[SW-DesignTable] GetConfigurationNames 异常: {e}")
+            return None
+        if not isinstance(raw, (tuple, list, set)):
+            return None
+        return {str(name) for name in raw if name is not None}
+
+    def _prepare_design_table(
+        self,
+        doc: Any,  # noqa: ANN401  COM 动态对象
+        snapshot: tuple[str, bytes] | None = None,
+    ) -> bool:
+        """首次打开模型后刷新并校验外部链接设计表。
+
+        返回 False 表示设计表不可信，必须中止本次导出，避免把上一个
+        激活构型的几何写到新构型文件名下。
+        """
+        if getattr(self, "_design_table_checked", False):
+            return True
+
+        excel_path = str(LOCAL_PATHS.get("excel") or "")
+        expected: set[str] | None = None
+        if snapshot is not None and snapshot[0] == excel_path:
+            try:
+                from utils.excel_reader import read_model_configs_from_bytes
+
+                configs = read_model_configs_from_bytes(snapshot[1])
+            except Exception as e:
+                self.last_error = (
+                    f"[SW-DesignTable] 无法解析打开前 Excel 快照: {excel_path}: "
+                    f"{type(e).__name__}: {e}"
+                )
+                logger.error(self.last_error)
+                return False
+        elif excel_path and os.path.exists(excel_path):
+            try:
+                from utils.excel_reader import read_model_configs
+
+                configs = read_model_configs(excel_path)
+            except Exception as e:
+                self.last_error = (
+                    f"[SW-DesignTable] 无法读取 Excel 构型表: {excel_path}: "
+                    f"{type(e).__name__}: {e}"
+                )
+                logger.error(self.last_error)
+                return False
+        else:
+            logger.warning(
+                "[SW-DesignTable] Excel 不存在或未配置，跳过构型集合校验: %s",
+                excel_path or "(未配置)",
+            )
+            self._design_table_checked = True
+            return True
+
+        if not configs:
+            self.last_error = (
+                f"[SW-DesignTable] Excel 中没有可用构型: {excel_path}；"
+                "请确认设计表数据行未丢失"
+            )
+            logger.error(self.last_error)
+            return False
+        expected = {str(config_name) for config_name in configs}
+
+        # OpenDoc6 期间 SW 可能回写源 Excel；若发生，恢复快照并中止，
+        # 不能用被改写后的表作为校验基线。
+        if snapshot is not None:
+            try:
+                with open(excel_path, "rb") as handle:
+                    live_bytes = handle.read()
+            except OSError as e:
+                self.last_error = (
+                    f"[SW-DesignTable] 打开后无法读取源 Excel: {excel_path}: {e}"
+                )
+                logger.error(self.last_error)
+                return False
+            if live_bytes != snapshot[1]:
+                self._restore_design_table_snapshot(snapshot)
+                self.last_error = (
+                    "[SW-DesignTable] OpenDoc6 期间源 Excel 被修改；"
+                    "已恢复打开前快照并中止本次导出"
+                )
+                logger.error(self.last_error)
+                return False
+
+        design_table = self._get_design_table(doc)
+        if design_table is None:
+            self.last_error = (
+                "[SW-DesignTable] 模型没有链接设计表，无法与 Excel 构型同步；"
+                "请确认模型已链接到 Excel 设计表"
+            )
+            logger.error(self.last_error)
+            return False
+
+        try:
+            source_type = int(getattr(design_table, "SourceType", 0))
+        except Exception as e:
+            self.last_error = f"[SW-DesignTable] 无法读取 SourceType: {e}"
+            logger.error(self.last_error)
+            return False
+        if source_type != self._SW_DESIGN_TABLE_SOURCE_LINKED:
+            self.last_error = (
+                f"[SW-DesignTable] 设计表 SourceType={source_type}，"
+                "不是链接设计表；无法从 Excel 刷新"
+            )
+            logger.error(self.last_error)
+            return False
+
+        try:
+            table_file = str(getattr(design_table, "FileName", "") or "")
+        except Exception:
+            table_file = ""
+        if not table_file or os.path.normcase(os.path.abspath(table_file)) != (
+            os.path.normcase(os.path.abspath(excel_path))
+        ):
+            self.last_error = (
+                "[SW-DesignTable] 模型链接的 Excel 与配置不一致: "
+                f"model={table_file or '(空)'} config={excel_path}"
+            )
+            logger.error(self.last_error)
+            return False
+
+        try:
+            link_to_file = bool(getattr(design_table, "LinkToFile", True))
+        except Exception:
+            link_to_file = True
+        if not link_to_file:
+            self.last_error = "[SW-DesignTable] 设计表未启用 LinkToFile，无法从 Excel 刷新"
+            logger.error(self.last_error)
+            return False
+
+        # 禁止模型→Excel 反向更新；必须按 EditFeature → 设置 → UpdateFeature 顺序。
+        try:
+            edit_feature = getattr(design_table, "EditFeature", None)
+            update_feature = getattr(design_table, "UpdateFeature", None)
+            if not callable(edit_feature) or not callable(update_feature):
+                raise RuntimeError("设计表不支持 EditFeature/UpdateFeature")
+            edit_feature()
+            design_table.Updatable = False
+            update_feature()
+            logger.info("[SW-DesignTable] 已禁止模型→Excel 反向更新")
+        except Exception as e:
+            self.last_error = f"[SW-DesignTable] 设置 Updatable=False 失败: {e}"
+            logger.error(self.last_error)
+            return False
+
+        # 辅助刷新：把设计表内容应用到模型。真正从磁盘重读 Excel 依赖
+        # OpenDoc6 前的 swExternalReferencesUpdateOutOfDateLinkedDesignTable 设置。
+        try:
+            update_table = getattr(design_table, "UpdateTable", None)
+            if not callable(update_table):
+                raise RuntimeError("设计表不支持 UpdateTable")
+            updated = update_table(self._SW_UPDATE_DESIGN_TABLE_ALL, True)
+            if updated is False or updated == 0:
+                raise RuntimeError("UpdateTable(All) 返回 False")
+            logger.info("[SW-DesignTable] UpdateTable(All) 完成")
+        except Exception as e:
+            self.last_error = f"[SW-DesignTable] 刷新设计表失败: {e}"
+            logger.error(self.last_error)
+            return False
+
+        model_configs = self._get_configuration_names(doc)
+        if model_configs is None:
+            self.last_error = (
+                "[SW-DesignTable] 无法读取模型构型列表，不能确认设计表已同步"
+            )
+            logger.error(self.last_error)
+            return False
+
+        missing = expected - model_configs
+        extra = model_configs - expected
+        if extra:
+            logger.warning(
+                "[SW-DesignTable] 模型存在 Excel 中没有的构型 %d 个: %s",
+                len(extra),
+                ", ".join(sorted(extra)[:20]),
+            )
+        if missing:
+            self.last_error = (
+                "[SW-DesignTable] 设计表未同步，模型缺少 Excel 中的构型 "
+                f"{len(missing)} 个: {', '.join(sorted(missing)[:20])}"
+            )
+            logger.error(self.last_error)
+            return False
+        logger.info(
+            "[SW-DesignTable] 设计表校验通过: 模型/Excel 构型数=%d",
+            len(expected),
+        )
+        self._design_table_checked = True
+        return True
 
     @staticmethod
     def _capture_design_table_snapshot() -> tuple[str, bytes] | None:
@@ -883,10 +1268,17 @@ class SWExecutor:
                 if current_status == STATUS_COMPLETED:
                     already_completed.append(cn)
                     logger.debug(f"[SW-Export] 构型{cn} (文件监控器已标记)")
-                else:
+                elif current_status == STATUS_RUNNING:
                     self.state.set_step_status(cn, "sw", STATUS_COMPLETED)
                     found_configs.append(cn)
                     logger.debug(f"[SW-Export] 构型{cn} (安全网补标记)")
+                else:
+                    # Waiting/Paused/Error 下的同名文件可能来自上一批设计表，
+                    # 不能因为文件存在就把本次失败/未执行的构型标成完成。
+                    logger.warning(
+                        f"[SW-Export] 构型{cn} 存在 STEP 但状态为 {current_status}，"
+                        "不补标记为完成"
+                    )
             else:
                 self.state.set_step_status(
                     cn, "sw", STATUS_ERROR,

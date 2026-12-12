@@ -225,6 +225,9 @@ def test_handle_get_dashboard_combines_status_engine_and_logs(monkeypatch):
         "daemon_started_at_display": "1970-01-01 00:16:40",
         "daemon_uptime_seconds": 65,
         "config_load_error": None,
+        "config_unverified": False,
+        "config_source": "",
+        "worker_config_error": "",
         "solver_progress": None,
         "solver_progress_by_config": {},
     }
@@ -428,6 +431,9 @@ def test_handle_get_dashboard_after_pipeline_completed(monkeypatch):
         "daemon_started_at_display": "1970-01-01 00:16:40",
         "daemon_uptime_seconds": 90,
         "config_load_error": None,
+        "config_unverified": False,
+        "config_source": "",
+        "worker_config_error": "",
         "solver_progress": None,
         "solver_progress_by_config": {},
     }
@@ -550,6 +556,9 @@ def test_dashboard_works_before_server_mode_configs_are_loaded(monkeypatch):
         "daemon_started_at_display": "1970-01-01 00:33:20",
         "daemon_uptime_seconds": 30,
         "config_load_error": "ServerMode 等待 LocalWorker 提供构型数据",
+        "config_unverified": False,
+        "config_source": "",
+        "worker_config_error": "",
         "solver_progress": None,
         "solver_progress_by_config": {},
     }

@@ -374,6 +374,45 @@ class StateManager:
             result: str = row["status"] if row else STATUS_WAITING
             return result
 
+    def get_step_updated_at(self, config_name: int, step_name: str) -> float | None:
+        """返回步骤状态最后一次变更的时间戳（Unix 秒）。"""
+        with self._get_connection(readonly=True) as conn:
+            row = conn.execute(
+                "SELECT updated_at FROM steps WHERE config_name = ? AND step_name = ?",
+                (config_name, step_name),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["updated_at"])
+        except (TypeError, ValueError):
+            return None
+
+    def get_step_status_map(
+        self,
+        step_name: str,
+        config_names: list[int] | None = None,
+        workstation_id: str | None = None,
+    ) -> dict[int, str]:
+        """批量读取一组构型在某一步的状态，避免 N 次单行查询。"""
+        clauses = ["step_name = ?"]
+        params: list[object] = [step_name]
+        if workstation_id is not None:
+            clauses.append("COALESCE(workstation_id, ?) = ?")
+            params.extend([DEFAULT_WORKSTATION_ID, workstation_id])
+        if config_names is not None:
+            if not config_names:
+                return {}
+            placeholders = ", ".join("?" for _ in config_names)
+            clauses.append(f"config_name IN ({placeholders})")
+            params.extend(config_names)
+        with self._get_connection(readonly=True) as conn:
+            rows = conn.execute(
+                f"SELECT config_name, status FROM steps WHERE {' AND '.join(clauses)}",
+                params,
+            ).fetchall()
+        return {int(row["config_name"]): str(row["status"]) for row in rows}
+
     def get_step_status_counts(self, step_name: str) -> dict[str, int]:
         """Return status distribution for one step using one aggregate query."""
         with self._get_connection(readonly=True) as conn:

@@ -30,6 +30,7 @@ from engine.scheduler.retry import RetryManager
 from engine.scheduler.workstation_slots import WorkstationSlotCoordinator
 from engine.scheduler.utils import pause_aware_sleep, wait_unless_paused_or_stopped
 from engine.scheduler.work_queue import UniqueWorkQueue
+from utils.infrastructure import InfrastructureUnavailableError
 from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -169,6 +170,18 @@ class WorkerPoolManager:
             step_name,
         )
         self.state.reset_config_steps(config_name, step_name)
+
+    @staticmethod
+    def _scdoc_covers_current_step(config_name: int, scdoc_path: str) -> bool:
+        """SCDOC 必须不早于对应 STEP，否则视为上一批次的旧产物。"""
+        step_name = get_step_filename("sw", config_name)
+        if not step_name:
+            return False
+        step_path = os.path.join(LOCAL_PATHS["step_dir"], step_name)
+        try:
+            return os.path.getmtime(scdoc_path) >= os.path.getmtime(step_path)
+        except OSError:
+            return False
 
     def set_meshing_monitor(self, meshing_monitor) -> None:
         """注入 MeshingMonitor 实例。由 PipelineScheduler 在创建后调用。"""
@@ -387,9 +400,21 @@ class WorkerPoolManager:
 
             logger.info(f"[{threading.current_thread().name}] 开始处理构型{config_name} SC 步骤")
 
+            requeued = False
             try:
                 self._process_sc_step(config_name)
                 _consecutive_fatal_count = 0
+            except InfrastructureUnavailableError as e:
+                # 基础设施恢复不应消耗业务重试次数，也不应把步骤标 Error。
+                logger.warning(
+                    "[%s] 构型%s SC 基础设施不可用，保留 Retrying 并重新排队: %s",
+                    threading.current_thread().name,
+                    config_name,
+                    e,
+                )
+                self._sc_queue.requeue((config_name, _step_file))
+                requeued = True
+                pause_aware_sleep(10, self._paused, self._stopped)
             except (RuntimeError, ValueError, OSError, ConnectionError) as e:
                 logger.error(f"SC 步骤处理构型{config_name} 异常: {e}", exc_info=True)
                 self._mark_current_step_error(config_name, "sc", str(e))
@@ -411,7 +436,8 @@ class WorkerPoolManager:
                     config_name, "sc", f"致命异常: {type(e).__name__}: {e}"
                 )
             finally:
-                self._sc_queue.complete((config_name, _step_file))
+                if not requeued:
+                    self._sc_queue.complete((config_name, _step_file))
 
         logger.info(f"[{threading.current_thread().name}] SC 工作线程退出")
 
@@ -444,15 +470,18 @@ class WorkerPoolManager:
             scdoc_name = get_step_filename("sc", config_name)
             if scdoc_name:
                 scdoc_path = os.path.join(LOCAL_PATHS["scdoc_dir"], scdoc_name)
-                if _is_valid_scdoc_output(scdoc_path):
+                if _is_valid_scdoc_output(scdoc_path) and self._scdoc_covers_current_step(
+                    config_name, scdoc_path
+                ):
                     logger.info(
-                        f"构型{config_name} SC: SCDOC 已通过内容校验，跳过执行"
+                        f"构型{config_name} SC: SCDOC 与当前 STEP 匹配，跳过执行"
                     )
                     self.state.set_step_status(config_name, "sc", STATUS_COMPLETED)
                 else:
                     if os.path.exists(scdoc_path):
                         logger.warning(
-                            f"构型{config_name} SC: 已有 SCDOC 无效或缺少必需命名选择，重新执行"
+                            f"构型{config_name} SC: 已有 SCDOC 无效、缺少必需命名选择"
+                            "或早于当前 STEP，重新执行"
                         )
                     success = self._retry_manager.execute_with_retry(
                         config_name,
@@ -537,6 +566,15 @@ class WorkerPoolManager:
             try:
                 should_requeue = self._process_transfer_step(config_name)
                 _consecutive_fatal_count = 0
+            except InfrastructureUnavailableError as e:
+                logger.warning(
+                    "[%s] 构型%s Transfer 基础设施不可用，保留 Retrying 并重新排队: %s",
+                    threading.current_thread().name,
+                    config_name,
+                    e,
+                )
+                should_requeue = True
+                pause_aware_sleep(10, self._paused, self._stopped)
             except (RuntimeError, ValueError, OSError, ConnectionError) as e:
                 logger.error(f"Transfer 步骤处理构型{config_name} 异常: {e}", exc_info=True)
                 self._mark_current_step_error(config_name, "transfer", str(e))

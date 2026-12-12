@@ -437,10 +437,27 @@ _sync_default_workstation_reachable_env()
 def get_workstation_config(
     workstation_id: str = DEFAULT_WORKSTATION_ID,
 ) -> WorkstationConfig:
-    """Return a copy of one configured remote workstation."""
+    """Return a copy of one configured remote workstation.
+
+    ``default`` is the DB sentinel for "not claimed yet". In a single-workstation
+    deployment it must resolve to that workstation rather than the legacy
+    ``REMOTE_CONFIG`` (which may point at a decommissioned host).
+    """
     for workstation in WORKSTATIONS:
         if workstation.get("id") == workstation_id:
+            if workstation_id == DEFAULT_WORKSTATION_ID:
+                # 纯 legacy 模式：REMOTE_CONFIG 可能在运行时被更新/测试替换；
+                # reachable 覆盖仍保留在 WORKSTATIONS[0] 上。
+                legacy = _workstation_from_remote_config()
+                legacy_dict = cast(dict[str, Any], legacy)
+                for key in ("reachable_host", "reachable_port", "connectivity_mode"):
+                    value = workstation.get(key)
+                    if value:
+                        legacy_dict[key] = value
+                return _effective_workstation_config(legacy)
             return _effective_workstation_config(workstation)
+    if workstation_id == DEFAULT_WORKSTATION_ID and len(WORKSTATIONS) == 1:
+        return _effective_workstation_config(WORKSTATIONS[0])
     raise KeyError(f"未知工作站配置: {workstation_id}")
 
 
@@ -869,16 +886,24 @@ def _normalize_workstation_config(raw: dict[str, Any], index: int) -> Workstatio
     merged.update(raw)
     merged["id"] = str(merged.get("id") or f"WS-{index + 1}")
     merged["password"] = ""
-    auth_method = str(merged.get("auth_method") or "password").lower()
-    merged["auth_method"] = auth_method
+    # TOML 的 auth_method 是权威值；.env 只提供凭据，不再反向改写认证方式。
+    auth_method = str(merged.get("auth_method") or "").lower()
     env_password_present, env_password = _workstation_password_from_env(merged["id"])
+    if auth_method:
+        merged["auth_method"] = auth_method
+        if env_password_present and not env_password.strip() and auth_method == "password":
+            # 显式的空 .env 密码表示该工作站无密码，但不要覆盖 key 认证。
+            auth_method = "none"
+            merged["auth_method"] = "none"
+    elif env_password_present:
+        auth_method = "password" if env_password.strip() else "none"
+        merged["auth_method"] = auth_method
+    else:
+        auth_method = "password"
+        merged["auth_method"] = auth_method
     if env_password_present:
         merged["password"] = env_password
-        if env_password.strip():
-            merged["auth_method"] = "password"
-        elif auth_method != "key":
-            merged["auth_method"] = "none"
-    if str(merged.get("auth_method") or "").lower() in {"key", "none"}:
+    if auth_method in {"key", "none"}:
         merged["password"] = ""
     _apply_workstation_reachable_env(cast(WorkstationConfig, merged))
     for port_key in ("port", "reachable_port"):

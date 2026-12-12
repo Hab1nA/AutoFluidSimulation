@@ -157,8 +157,8 @@ class TestSwComConnection(unittest.TestCase):
         self.assertEqual(self.SWExecutor._SW_SAVE_AS_CURRENT_VERSION, 0)
         self.assertEqual(self.SWExecutor._SW_SAVE_AS_OPTIONS_SILENT, 1)
 
-    def test_open_sw_model_uses_readonly_option(self):
-        """OpenDoc6 应以只读方式打开源模型，避免链接设计表回写源 Excel。"""
+    def test_open_sw_model_writable_for_design_table_refresh(self):
+        """OpenDoc6 需可写以刷新设计表；源 Excel 由 Updatable+快照保护。"""
         fake_pythoncom = _FakePythoncom()
         fake_win32com = types.ModuleType("win32com")
         fake_win32com_client = types.ModuleType("win32com.client")
@@ -169,6 +169,8 @@ class TestSwComConnection(unittest.TestCase):
         mock_doc = MagicMock()
         mock_doc.GetTitle.return_value = "model_gen4.SLDPRT"
         mock_app.OpenDoc6.return_value = mock_doc
+        mock_app.GetOpenDocumentByName.return_value = None
+        mock_app.GetUserPreferenceIntegerValue.return_value = 0
 
         executor = self.SWExecutor.__new__(self.SWExecutor)
         executor._last_open_error = None
@@ -189,10 +191,79 @@ class TestSwComConnection(unittest.TestCase):
 
         self.assertIs(result, mock_doc)
         args, _kwargs = mock_app.OpenDoc6.call_args
-        self.assertEqual(
-            args[2],
-            self.SWExecutor._SW_OPEN_SILENT | self.SWExecutor._SW_OPEN_READONLY,
-        )
+        self.assertEqual(args[2], self.SWExecutor._SW_OPEN_SILENT)
+        self.assertFalse(args[2] & self.SWExecutor._SW_OPEN_READONLY)
+        mock_app.SetUserPreferenceIntegerValue.assert_any_call(214, 1)
+        mock_app.SetUserPreferenceIntegerValue.assert_any_call(214, 0)
+
+    def test_open_aborts_when_preference_cannot_be_set(self):
+        """无法设置链接设计表首选项时必须中止打开，避免模态框/反向回写。"""
+        fake_pythoncom = _FakePythoncom()
+        fake_win32com = types.ModuleType("win32com")
+        fake_win32com_client = types.ModuleType("win32com.client")
+        fake_win32com_client.VARIANT = _FakeVariant
+        fake_win32com.client = fake_win32com_client
+
+        mock_app = MagicMock()
+        mock_app.GetOpenDocumentByName.return_value = None
+        mock_app.GetUserPreferenceIntegerValue.return_value = 0
+        mock_app.SetUserPreferenceIntegerValue.return_value = False
+        executor = self.SWExecutor.__new__(self.SWExecutor)
+        executor._last_open_error = None
+
+        with patch.dict(
+            sys.modules,
+            {
+                "pythoncom": fake_pythoncom,
+                "win32com": fake_win32com,
+                "win32com.client": fake_win32com_client,
+            },
+        ):
+            result = executor._open_sw_model(
+                mock_app,
+                r"C:\test\model_gen4.SLDPRT",
+                self.SWExecutor._SW_DOC_PART,
+            )
+
+        self.assertIsNone(result)
+        mock_app.OpenDoc6.assert_not_called()
+
+    def test_open_closes_dirty_pipeline_model_with_warning(self):
+        """流水线独占模型：dirty 文档关闭但不保存，不能阻塞后续构型。"""
+        fake_pythoncom = _FakePythoncom()
+        fake_win32com = types.ModuleType("win32com")
+        fake_win32com_client = types.ModuleType("win32com.client")
+        fake_win32com_client.VARIANT = _FakeVariant
+        fake_win32com.client = fake_win32com_client
+
+        existing = MagicMock()
+        existing.GetSaveFlag.return_value = True
+        existing.GetTitle.return_value = "model_gen4.SLDPRT"
+        mock_doc = MagicMock()
+        mock_app = MagicMock()
+        mock_app.GetOpenDocumentByName.side_effect = [existing, None]
+        mock_app.GetUserPreferenceIntegerValue.return_value = 0
+        mock_app.OpenDoc6.return_value = mock_doc
+        executor = self.SWExecutor.__new__(self.SWExecutor)
+        executor._last_open_error = None
+
+        with patch.dict(
+            sys.modules,
+            {
+                "pythoncom": fake_pythoncom,
+                "win32com": fake_win32com,
+                "win32com.client": fake_win32com_client,
+            },
+        ):
+            result = executor._open_sw_model(
+                mock_app,
+                r"C:\test\model_gen4.SLDPRT",
+                self.SWExecutor._SW_DOC_PART,
+            )
+
+        self.assertIs(result, mock_doc)
+        mock_app.CloseDoc.assert_called_once_with("model_gen4.SLDPRT")
+        mock_app.OpenDoc6.assert_called_once()
 
     def test_export_restores_excel_when_design_table_rewrites_source(self):
         """SolidWorks 链接设计表若回写源 Excel，导出后必须恢复原始参数表。"""
@@ -676,9 +747,27 @@ class TestDesignTableImportStrategy(unittest.TestCase):
         if os.path.exists(self.tmpdir):
             shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    def test_linked_design_table_no_import_or_com_param_write(self):
-        """模型已链接设计表时，SW 初始化不应导入 Excel 或直接写参数。"""
+    def test_linked_design_table_refreshes_without_reimporting_excel(self):
+        """链接设计表应刷新/校验，但不应重新导入 Excel 或逐参数写入。"""
         mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        mock_design_table = MagicMock()
+        mock_design_table.SourceType = 3
+        mock_design_table.UpdateTable.return_value = True
+        mock_doc.GetDesignTable.return_value = mock_design_table
+
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.cell(row=1, column=1, value="Design Table")
+        ws.cell(row=2, column=1, value="Config")
+        ws.cell(row=2, column=2, value="D1@Sketch1")
+        ws.cell(row=3, column=1, value=0)
+        for col in range(2, 6):
+            ws.cell(row=3, column=col, value=1.0)
+        wb.save(excel_path)
+        mock_design_table.FileName = excel_path
+        mock_design_table.LinkToFile = True
+
         step_dir = os.path.join(self.tmpdir, "step")
         os.makedirs(step_dir)
         step_path = os.path.join(step_dir, "model_gen4.SLDPRT_0.step")
@@ -706,7 +795,7 @@ class TestDesignTableImportStrategy(unittest.TestCase):
                 "executor.sw_executor.LOCAL_PATHS",
                 {
                     "sw_model": os.path.join(self.tmpdir, "model_gen4.SLDPRT"),
-                    "excel": os.path.join(self.tmpdir, "params.xlsx"),
+                    "excel": excel_path,
                     "step_dir": step_dir,
                 },
             ),
@@ -724,12 +813,297 @@ class TestDesignTableImportStrategy(unittest.TestCase):
         self.assertTrue(result)
         mock_doc.InsertFamilyTableOpen.assert_not_called()
         mock_doc.Parameter.assert_not_called()
-        mock_doc.GetDesignTable.assert_not_called()
-        mock_doc.Extension.HasDesignTable.assert_not_called()
+        mock_doc.GetDesignTable.assert_called_once()
+        mock_design_table.EditFeature.assert_called_once()
+        mock_design_table.UpdateFeature.assert_called_once()
+        mock_design_table.UpdateTable.assert_called_once_with(2, True)
         mock_doc.ShowConfiguration2.assert_called_once_with("0")
         mock_doc.Extension.SaveAs.assert_called_once()
         self.assertEqual(calls, ["show:0", "rebuild", "save"])
         self.assertTrue(os.path.exists(step_path))
+
+    def _write_excel(self, excel_path: str, config_names: list[int]) -> None:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.cell(row=1, column=1, value="Design Table")
+        ws.cell(row=2, column=1, value="Config")
+        ws.cell(row=2, column=2, value="D1@Sketch1")
+        for row, config_name in enumerate(config_names, start=3):
+            ws.cell(row=row, column=1, value=config_name)
+            for col in range(2, 6):
+                ws.cell(row=row, column=col, value=float(config_name) + 0.1)
+        wb.save(excel_path)
+
+    def _export_with_mock_doc(self, mock_app, mock_doc, excel_path: str, step_dir: str) -> bool:
+        fake_pythoncom = _FakePythoncom()
+        fake_win32com = types.ModuleType("win32com")
+        fake_win32com_client = types.ModuleType("win32com.client")
+        fake_win32com_client.VARIANT = _FakeVariant
+        fake_win32com.client = fake_win32com_client
+        with (
+            patch.object(self.runner._sw_executor, "_connect_sw", return_value=mock_app),
+            patch.object(self.runner._sw_executor, "_open_sw_model", return_value=mock_doc),
+            patch.dict(
+                "executor.sw_executor.LOCAL_PATHS",
+                {
+                    "sw_model": os.path.join(self.tmpdir, "model_gen4.SLDPRT"),
+                    "excel": excel_path,
+                    "step_dir": step_dir,
+                },
+            ),
+            patch.dict(
+                sys.modules,
+                {
+                    "pythoncom": fake_pythoncom,
+                    "win32com": fake_win32com,
+                    "win32com.client": fake_win32com_client,
+                },
+            ),
+        ):
+            return self.runner._sw_executor._export_sw_per_config_admitted(0)
+
+    def test_missing_model_configuration_fails_before_export(self):
+        """模型缺少 Excel 构型时必须在导出前失败，不能导出上一个构型。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["1"])
+        mock_design_table = MagicMock()
+        mock_design_table.SourceType = 3
+        mock_design_table.UpdateTable.return_value = True
+        mock_doc.GetDesignTable.return_value = mock_design_table
+
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        mock_design_table.FileName = excel_path
+        mock_design_table.LinkToFile = True
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertFalse(result)
+        mock_doc.ShowConfiguration2.assert_not_called()
+        mock_doc.Extension.SaveAs.assert_not_called()
+        self.assertIn("缺少", self.runner._sw_executor.last_error)
+
+    def test_show_configuration_false_aborts_without_saveas(self):
+        """ShowConfiguration2 返回 False 时不能继续 SaveAs。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        mock_design_table = MagicMock()
+        mock_design_table.SourceType = 3
+        mock_design_table.UpdateTable.return_value = True
+        mock_doc.GetDesignTable.return_value = mock_design_table
+        mock_doc.ShowConfiguration2.return_value = False
+
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        mock_design_table.FileName = excel_path
+        mock_design_table.LinkToFile = True
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertFalse(result)
+        mock_doc.Extension.SaveAs.assert_not_called()
+        self.assertIn("不存在该构型", self.runner._sw_executor.last_error)
+
+    def test_existing_step_is_reexported_for_new_batch(self):
+        """同名旧 STEP 不能阻止本次导出。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        mock_design_table = MagicMock()
+        mock_design_table.SourceType = 3
+        mock_design_table.UpdateTable.return_value = True
+        mock_doc.GetDesignTable.return_value = mock_design_table
+
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        mock_design_table.FileName = excel_path
+        mock_design_table.LinkToFile = True
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+        step_path = os.path.join(step_dir, "model_gen4.SLDPRT_0.step")
+        with open(step_path, "wb") as handle:
+            handle.write(b"old-step")
+
+        def save_as(filepath, *_args):
+            with open(filepath, "wb") as handle:
+                handle.write(b"new-step")
+            return True
+
+        mock_doc.Extension.SaveAs.side_effect = save_as
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertTrue(result)
+        mock_doc.Extension.SaveAs.assert_called_once()
+        with open(step_path, "rb") as handle:
+            self.assertEqual(handle.read(), b"new-step")
+
+    def test_verify_step_exports_does_not_complete_waiting_from_old_file(self):
+        """安全网不能把 Waiting 构型的旧 STEP 标成完成。"""
+        self.state.load_configs({0: [1.0, 2.0, 3.0, 4.0]})
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+        step_path = os.path.join(step_dir, "model_gen4.SLDPRT_0.step")
+        with open(step_path, "wb") as handle:
+            handle.write(b"old-step")
+
+        found = self.runner._sw_executor._verify_step_exports(step_dir)
+
+        self.assertEqual(found, 0)
+        self.assertEqual(self.state.get_step_status(0, "sw"), "Waiting")
+
+    def _attach_design_table(
+        self,
+        mock_doc,
+        excel_path: str,
+        *,
+        source_type: int = 3,
+        file_name: str | None = None,
+    ) -> MagicMock:
+        design_table = MagicMock()
+        design_table.SourceType = source_type
+        design_table.FileName = excel_path if file_name is None else file_name
+        design_table.LinkToFile = True
+        design_table.UpdateTable.return_value = True
+        mock_doc.GetDesignTable.return_value = design_table
+        return design_table
+
+    def test_update_table_failure_aborts_export(self):
+        """UpdateTable 返回 False 时不能继续 ShowConfiguration2/SaveAs。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        design_table = self._attach_design_table(mock_doc, "")
+        design_table.UpdateTable.return_value = False
+
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        design_table.FileName = excel_path
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertFalse(result)
+        mock_doc.ShowConfiguration2.assert_not_called()
+        mock_doc.Extension.SaveAs.assert_not_called()
+        self.assertIn("UpdateTable", self.runner._sw_executor.last_error)
+
+    def test_non_linked_design_table_aborts_export(self):
+        """SourceType 不是 Linked 时不能假装设计表已刷新。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        self._attach_design_table(mock_doc, excel_path, source_type=2)
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertFalse(result)
+        mock_doc.Extension.SaveAs.assert_not_called()
+        self.assertIn("SourceType", self.runner._sw_executor.last_error)
+
+    def test_snapshot_changed_during_open_aborts_and_restores(self):
+        """OpenDoc6 期间 Excel 被改写时，恢复快照并中止。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        self._attach_design_table(mock_doc, excel_path)
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+        original = open(excel_path, "rb").read()
+
+        def open_and_corrupt(*_args):
+            with open(excel_path, "ab") as handle:
+                handle.write(b"corrupted")
+            return mock_doc
+
+        fake_pythoncom = _FakePythoncom()
+        fake_win32com = types.ModuleType("win32com")
+        fake_win32com_client = types.ModuleType("win32com.client")
+        fake_win32com_client.VARIANT = _FakeVariant
+        fake_win32com.client = fake_win32com_client
+        with (
+            patch.object(self.runner._sw_executor, "_connect_sw", return_value=mock_app),
+            patch.object(
+                self.runner._sw_executor,
+                "_open_sw_model",
+                side_effect=open_and_corrupt,
+            ),
+            patch.dict(
+                "executor.sw_executor.LOCAL_PATHS",
+                {
+                    "sw_model": os.path.join(self.tmpdir, "model_gen4.SLDPRT"),
+                    "excel": excel_path,
+                    "step_dir": step_dir,
+                },
+            ),
+            patch.dict(
+                sys.modules,
+                {
+                    "pythoncom": fake_pythoncom,
+                    "win32com": fake_win32com,
+                    "win32com.client": fake_win32com_client,
+                },
+            ),
+        ):
+            result = self.runner._sw_executor._export_sw_per_config_admitted(0)
+
+        self.assertFalse(result)
+        mock_doc.Extension.SaveAs.assert_not_called()
+        self.assertEqual(open(excel_path, "rb").read(), original)
+        self.assertIn("源 Excel 被修改", self.runner._sw_executor.last_error)
+
+    def test_disconnect_resets_design_table_checked(self):
+        """断开缓存后必须重新校验设计表。"""
+        from executor.sw_executor import SWExecutor
+
+        executor = SWExecutor.__new__(SWExecutor)
+        executor._cached_sw_app = None
+        executor._cached_doc = None
+        executor._com_initialized = False
+        executor._design_table_checked = True
+
+        executor.disconnect_sw_cached()
+
+        self.assertFalse(executor._design_table_checked)
+
+    def test_restore_failure_blocks_retry_until_snapshot_recovered(self):
+        """恢复失败后必须拒绝下一次导出，不能把被改写的 Excel 当新基线。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        self._attach_design_table(mock_doc, excel_path)
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        executor = self.runner._sw_executor
+        restore_results = iter([False, False, True])
+        with patch.object(
+            executor,
+            "_restore_design_table_snapshot",
+            side_effect=lambda _snapshot: next(restore_results),
+        ):
+            first = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+            second = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertFalse(first)
+        self.assertFalse(second)
+        mock_doc.Extension.SaveAs.assert_called_once()
+        self.assertIn("拒绝继续导出", executor.last_error)
+
+    def test_empty_excel_fails_before_export(self):
+        """Excel 设计表为空时必须 fail fast，不能创建空构型批次。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=[])
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [])
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertFalse(result)
+        mock_doc.ShowConfiguration2.assert_not_called()
+        self.assertIn("没有可用构型", self.runner._sw_executor.last_error)
 
 
 # ============================================================================

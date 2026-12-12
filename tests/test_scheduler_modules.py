@@ -1996,6 +1996,81 @@ class TestPipelineSchedulerStartRecovery:
 
         assert self.scheduler._postprocess_artifact_exists(1022, remote_config, self.runner._ssh) is True
 
+    def test_waiting_sc_with_stale_scdoc_reruns(self, monkeypatch, tmp_path):
+        """SCDOC 早于当前 STEP 时必须重新执行 SC。"""
+        import os
+
+        from engine.config import get_step_filename
+        from engine.scheduler import worker_pool
+
+        step_dir = tmp_path / "step"
+        scdoc_dir = tmp_path / "scdoc"
+        step_dir.mkdir()
+        scdoc_dir.mkdir()
+        monkeypatch.setitem(LOCAL_PATHS, "step_dir", str(step_dir))
+        monkeypatch.setitem(LOCAL_PATHS, "scdoc_dir", str(scdoc_dir))
+        self.state.load_configs({1: [1.0, 2.0, 3.0, 4.0]})
+        self.state.set_step_status(1, "sw", STATUS_COMPLETED)
+
+        step_name = get_step_filename("sw", 1)
+        scdoc_name = get_step_filename("sc", 1)
+        assert step_name and scdoc_name
+        step_path = step_dir / step_name
+        scdoc_path = scdoc_dir / scdoc_name
+        step_path.write_bytes(b"step")
+        _write_scdoc(scdoc_path, tuple(worker_pool._REQUIRED_SCDOC_NAMED_SELECTIONS))
+        os.utime(step_path, (300.0, 300.0))
+        os.utime(scdoc_path, (100.0, 100.0))
+
+        calls: list[int] = []
+
+        def run_sc(config_name: int, step_name: str, _func) -> bool:
+            calls.append(config_name)
+            return False
+
+        self.scheduler.worker_pool._retry_manager.execute_with_retry = run_sc
+
+        self.scheduler.worker_pool._process_sc_step(1)
+
+        assert calls == [1]
+        assert self.state.get_step_status(1, "sc") == STATUS_WAITING
+
+    def test_waiting_sc_with_fresh_scdoc_skips(self, monkeypatch, tmp_path):
+        """SCDOC 不早于当前 STEP 且内容有效时才允许跳过 SC。"""
+        import os
+
+        from engine.config import get_step_filename
+        from engine.scheduler import worker_pool
+
+        step_dir = tmp_path / "step"
+        scdoc_dir = tmp_path / "scdoc"
+        step_dir.mkdir()
+        scdoc_dir.mkdir()
+        monkeypatch.setitem(LOCAL_PATHS, "step_dir", str(step_dir))
+        monkeypatch.setitem(LOCAL_PATHS, "scdoc_dir", str(scdoc_dir))
+        self.state.load_configs({1: [1.0, 2.0, 3.0, 4.0]})
+        self.state.set_step_status(1, "sw", STATUS_COMPLETED)
+
+        step_name = get_step_filename("sw", 1)
+        scdoc_name = get_step_filename("sc", 1)
+        assert step_name and scdoc_name
+        step_path = step_dir / step_name
+        scdoc_path = scdoc_dir / scdoc_name
+        step_path.write_bytes(b"step")
+        _write_scdoc(scdoc_path, tuple(worker_pool._REQUIRED_SCDOC_NAMED_SELECTIONS))
+        os.utime(step_path, (100.0, 100.0))
+        os.utime(scdoc_path, (300.0, 300.0))
+
+        calls: list[int] = []
+        self.scheduler.worker_pool._retry_manager.execute_with_retry = (
+            lambda config_name, step_name, _func: calls.append(config_name) or False
+        )
+
+        self.scheduler.worker_pool._process_sc_step(1)
+
+        assert calls == []
+        assert self.state.get_step_status(1, "sc") == STATUS_COMPLETED
+
     def test_stale_sc_completion_after_reset_does_not_submit_transfer(
         self,
         monkeypatch,
@@ -2604,16 +2679,44 @@ class TestPipelineSchedulerStartRecovery:
         self.state.set_config_workstation(1, "WS-C")
         self.state.set_step_status(1, "sw", STATUS_COMPLETED)
         self.state.set_step_status(1, "sc", STATUS_COMPLETED)
-        self.state.set_step_status(1, "transfer", STATUS_WAITING)
-        self.state.set_step_status(1, "meshing", STATUS_ERROR)
-        self.runner._remote_executor._output_check_results[(1, ("transfer",))] = True
+        self.state.set_step_status(1, "transfer", STATUS_COMPLETED)
+        self.state.set_step_status(1, "meshing", STATUS_PAUSED)
+        self.state.save_remote_task(
+            workstation_id="WS-C",
+            config_name=1,
+            step_name="meshing",
+            task_name="AutoFluid_Meshing_1",
+            flag_file="meshing_done_1.txt",
+            error_flag_file="meshing_done_1.txt.error",
+            started_at=0.0,
+        )
+        self.runner._remote_executor._output_check_results[(1, ("meshing",))] = True
 
         self.scheduler.sw_phase_handler.scan_completed_downstream()
 
-        assert self.state.get_step_status(1, "transfer") == STATUS_COMPLETED
+        assert self.state.get_step_status(1, "meshing") == STATUS_COMPLETED
         assert self.runner._remote_executor._output_checks == [
-            (1, ("transfer",), "WS-C", 5.0)
+            (1, ("meshing",), "WS-C", 5.0)
         ]
+
+    def test_local_output_is_newer_than_step_rejects_stale_file(self):
+        """旧 STEP 的 mtime 早于步骤更新时间时不能作为恢复依据。"""
+        from engine.config import get_step_filename
+
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir, exist_ok=True)
+        filename = get_step_filename("sw", 1)
+        assert filename
+        path = os.path.join(step_dir, filename)
+        with open(path, "wb") as handle:
+            handle.write(b"step")
+        self._mp.setitem(LOCAL_PATHS, "step_dir", step_dir)
+
+        os.utime(path, (100.0, 100.0))
+        handler = self.scheduler.sw_phase_handler
+        assert not handler._local_output_is_newer_than_step(1, "sw", 200.0)
+        os.utime(path, (300.0, 300.0))
+        assert handler._local_output_is_newer_than_step(1, "sw", 200.0)
 
     def test_scan_completed_downstream_skips_running_remote_steps(self):
         """启动前现成输出扫描不能抢先改写 Running 远程步骤。"""
@@ -5456,6 +5559,28 @@ class TestBarrierCoordinator:
         assert self.coordinator._workstation_barriers_passed == {"WS-A"}
         assert self.state.get_step_status(2, "solver") == STATUS_WAITING
 
+    def test_meshing_error_does_not_block_completed_configs_on_same_workstation(self):
+        """同一工作站一个构型 Meshing Error 不应阻塞其余 Completed 构型。"""
+        self._use_multi_workstation_barrier()
+        self.state.load_configs({
+            1: [1.0, 2.0, 3.0, 4.0],
+            2: [5.0, 6.0, 7.0, 8.0],
+        })
+        self.state.set_config_workstation(1, "WS-A")
+        self.state.set_config_workstation(2, "WS-A")
+        for cn in (1, 2):
+            for step in ("sw", "sc", "transfer"):
+                self.state.set_step_status(cn, step, STATUS_COMPLETED)
+        self.state.set_step_status(1, "meshing", STATUS_COMPLETED)
+        self.state.set_step_status(2, "meshing", STATUS_ERROR, "meshing failed")
+
+        assert self.coordinator.dispatch_solver_if_ready() is True
+        self.coordinator.join_solver_threads(timeout=5)
+
+        assert self.runner._solver_dispatched == [1]
+        assert self.coordinator._workstation_barriers_passed == {"WS-A"}
+        assert self.state.get_step_status(2, "solver") == STATUS_WAITING
+
     def test_default_group_is_not_ready_workstation_in_multi_workstation_mode(self):
         """多工作站模式下 default 组不应作为独立工作站屏障放行。"""
         self._use_multi_workstation_barrier()
@@ -6510,6 +6635,18 @@ class TestMeshingMonitor:
         assert self.state.get_step_status(1, "meshing") == STATUS_COMPLETED
         assert self.state.get_step_status(1, "meshing") == STATUS_COMPLETED
 
+    def test_waiting_meshing_ignores_existing_remote_output(self):
+        """Waiting 步骤不能因上一批次的 .msh.h5 直接完成。"""
+        self.state.load_configs({1: [1.0, 2.0, 3.0, 4.0]})
+        self.state.set_step_status(1, "transfer", STATUS_COMPLETED)
+        self.state.set_step_status(1, "meshing", STATUS_WAITING)
+        self.remote._meshing_output_exists = True
+
+        self.monitor._process_single_meshing(1)
+
+        assert self.remote._meshing_output_checks == []
+        assert self.remote._meshing_started == [(1, "default")]
+
 
 # ====================================================================
 # utils 工具函数补充测试
@@ -6622,6 +6759,46 @@ class TestUtilsExtended:
             remote_check_timeout=7,
         ) is False
         assert all(timeout == 7 for _, timeout in calls)
+
+    @pytest.mark.parametrize(
+        ("step_name", "error_path"),
+        [
+            ("meshing", "D:/flags/meshing_done_3.txt.error"),
+            ("solver", "D:/flags/solver_done_4.txt.error"),
+            ("postprocess", "D:/flags/postprocess_done_5.txt.error"),
+        ],
+    )
+    def test_error_flag_is_not_treated_as_completed(self, step_name, error_path):
+        """远程 .error flag 不能被恢复扫描当成完成。"""
+        from engine.scheduler.utils import check_step_output_exists
+
+        class _SSH:
+            @staticmethod
+            def is_connected() -> bool:
+                return True
+
+            @staticmethod
+            def check_remote_file(remote_path: str, **_kwargs) -> bool:
+                return remote_path == error_path
+
+            @staticmethod
+            def get_remote_file_size(_remote_path: str, **_kwargs):
+                return 1
+
+        assert check_step_output_exists(
+            3 if step_name == "meshing" else 4 if step_name == "solver" else 5,
+            step_name,
+            "",
+            "",
+            {
+                "flag_dir": "D:/flags",
+                "msh_dir": "D:/msh",
+                "scdoc_dir": "D:/scdoc",
+                "result_dir": "D:/result",
+            },
+            _SSH(),
+            quiet=True,
+        ) is False
 
     def test_remote_output_check_passes_quiet_to_transfer_size_probe(self):
         """恢复扫描的远程文件大小探测应可安静处理预期缺失/瞬时异常。"""
@@ -6775,8 +6952,8 @@ class TestUtilsExtended:
             quiet=True,
         ) is True
 
-    def test_remote_output_check_treats_meshing_error_flag_as_terminal(self):
-        """Meshing .error flag 应被视为终结输出，避免恢复时重复启动。"""
+    def test_remote_output_check_does_not_treat_meshing_error_flag_as_completion(self):
+        """Meshing .error flag 不能作为完成依据，恢复时应保持失败/重试。"""
         from engine.scheduler.utils import check_step_output_exists
 
         class _SSH:
@@ -6804,7 +6981,7 @@ class TestUtilsExtended:
                 "result_dir": "D:/result",
             },
             _SSH(),
-        ) is True
+        ) is False
 
     def test_remote_output_check_ignores_meshing_done_flag_without_mesh(self):
         """Meshing done flag 不能替代实际 .msh.h5 输出。"""
@@ -6845,8 +7022,8 @@ class TestUtilsExtended:
             "D:/msh/model_gen4_3.msh.h5",
         ]
 
-    def test_remote_output_check_treats_solver_error_flag_as_terminal(self):
-        """Solver .error flag 应被视为终结输出，避免恢复时重复启动。"""
+    def test_remote_output_check_does_not_treat_solver_error_flag_as_completion(self):
+        """Solver .error flag 不能作为完成依据，恢复时应重新调度。"""
         from engine.scheduler.utils import check_step_output_exists
 
         class _SSH:
@@ -6874,4 +7051,4 @@ class TestUtilsExtended:
                 "result_dir": "D:/result",
             },
             _SSH(),
-        ) is True
+        ) is False

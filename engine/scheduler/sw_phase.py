@@ -11,6 +11,7 @@ import os
 
 from engine.config import (
     STATUS_WAITING, STATUS_RUNNING, STATUS_PAUSED, STATUS_COMPLETED, STATUS_ERROR, STATUS_RETRYING,
+    STATUS_UNKNOWN_REMOTE,
     DEFAULT_WORKSTATION_ID, LOCAL_PATHS, STEP_NAMES, get_step_filename,
     is_server_mode,
 )
@@ -452,7 +453,13 @@ class SWPhaseHandler:
                     )
                     break
 
-                if status != STATUS_WAITING:
+                if status not in (
+                    STATUS_WAITING,
+                    STATUS_RUNNING,
+                    STATUS_PAUSED,
+                    STATUS_RETRYING,
+                    STATUS_UNKNOWN_REMOTE,
+                ):
                     continue
 
                 # ---- 依赖链检查：仅在上游步骤已完成时才检查下游 ----
@@ -466,6 +473,13 @@ class SWPhaseHandler:
                     continue
 
                 if step in ("transfer", "meshing", "solver", "postprocess"):
+                    # 只有本批次确实启动过远程任务时，旧产物才可作为恢复依据。
+                    # transfer 没有远程任务元数据，Waiting 状态下不做文件推断。
+                    if step == "transfer":
+                        continue
+                    workstation_id = self._workstation_for_config(cn)
+                    if self.state.get_remote_task(cn, step, workstation_id) is None:
+                        continue
                     check_outputs = getattr(remote_executor, "check_config_outputs_exist", None)
                     if not callable(check_outputs):
                         continue
@@ -473,11 +487,15 @@ class SWPhaseHandler:
                     outputs_exist = check_outputs(
                         cn,
                         output_steps,
-                        workstation_id=self._workstation_for_config(cn),
+                        workstation_id=workstation_id,
                         timeout=5.0,
                         lock_timeout=0.25,
                     )
                 else:
+                    if not self._local_output_is_newer_than_step(
+                        cn, step, self.state.get_step_updated_at(cn, step)
+                    ):
+                        continue
                     outputs_exist = check_step_output_exists(
                         cn,
                         step,
@@ -498,6 +516,29 @@ class SWPhaseHandler:
             )
         elif active_skip_count == 0:
             logger.info("[下游扫描] 所有待执行步骤均无现成输出文件")
+
+    @staticmethod
+    def _local_output_is_newer_than_step(
+        cn: int,
+        step: str,
+        updated_at: float | None,
+    ) -> bool:
+        """本地产物必须不早于步骤状态更新时间，才可作为恢复依据。"""
+        if updated_at is None:
+            return False
+        filename = get_step_filename(step, cn)
+        if not filename:
+            return False
+        if step == "sw":
+            path = os.path.join(LOCAL_PATHS["step_dir"], filename)
+        elif step == "sc":
+            path = os.path.join(LOCAL_PATHS["scdoc_dir"], filename)
+        else:
+            return False
+        try:
+            return os.path.getmtime(path) >= updated_at - 1.0
+        except OSError:
+            return False
 
     def _is_step_in_flight(self, cn: int, step: str) -> bool:
         """检查下游步骤是否已有活跃消费者，避免扫描线程抢跑状态。"""

@@ -74,6 +74,8 @@ class LocalWorker:
         self._task_handlers = task_handlers or {}
         self._default_runner: TaskRunner | None = None
         self._config_payload: dict[str, list[float]] | None = None
+        self._config_error = ""
+        self._config_payload_mtime: float | None = None
         self._last_heartbeat_at: float | None = None
         self._finished_reports: queue.Queue[dict[str, Any]] = queue.Queue()
         self._pending_reports: list[dict[str, Any]] = []
@@ -122,6 +124,8 @@ class LocalWorker:
         config_payload = self._load_config_payload()
         if config_payload:
             params["configs"] = config_payload
+        elif self._config_error:
+            params["config_error"] = self._config_error
         return create_request(
             CMD_WORKER_REGISTER,
             params,
@@ -247,6 +251,12 @@ class LocalWorker:
     def run_once(self, now: float | None = None) -> str:
         """Advance the LocalWorker scheduler by one non-blocking tick."""
         current = time.monotonic() if now is None else now
+        if self._config_file_changed():
+            try:
+                self.register_once()
+                logger.info("[LocalWorker] Excel 设计表已变化，已重新注册构型")
+            except RuntimeError as exc:
+                logger.warning("[LocalWorker] 设计表变化后重新注册失败: %s", exc)
         report_status = self._send_next_finished_report()
         if report_status is not None:
             return report_status
@@ -636,19 +646,54 @@ class LocalWorker:
             self._default_runner = TaskRunner(state)
         return self._default_runner
 
+    def _excel_mtime(self) -> float | None:
+        try:
+            return os.path.getmtime(str(LOCAL_PATHS.get("excel") or ""))
+        except OSError:
+            return None
+
+    def _config_file_changed(self) -> bool:
+        """Return True once when the Excel design table mtime changes."""
+        mtime = self._excel_mtime()
+        if mtime is None:
+            return False
+        if self._config_payload_mtime is None:
+            self._config_payload_mtime = mtime
+            return False
+        if mtime == self._config_payload_mtime:
+            return False
+        self._config_payload_mtime = mtime
+        self._config_payload = None
+        self._config_error = ""
+        return True
+
     def _load_config_payload(self) -> dict[str, list[float]] | None:
-        """Best-effort local Excel payload for server-side state initialization."""
+        """Read the local Excel payload; cache it until the file changes."""
         if self._config_payload is not None:
             return {
                 config_name: list(values)
                 for config_name, values in self._config_payload.items()
             }
+        excel_path = str(LOCAL_PATHS.get("excel") or "")
         try:
-            configs = read_model_configs(LOCAL_PATHS["excel"])
-        except (FileNotFoundError, OSError, ValueError):
+            configs = read_model_configs(excel_path)
+        except FileNotFoundError:
+            self._config_error = f"Excel 文件不存在: {excel_path}"
+            logger.error("[LocalWorker] %s", self._config_error)
+            return None
+        except (OSError, ValueError) as exc:
+            self._config_error = f"读取 Excel 失败: {excel_path}: {exc}"
+            logger.error("[LocalWorker] %s", self._config_error)
             return None
         if not configs:
+            self._config_error = (
+                f"Excel 中没有构型数据: {excel_path}；"
+                "请检查设计表数据行是否丢失"
+            )
+            logger.error("[LocalWorker] %s", self._config_error)
             return None
+        self._config_error = ""
+        self._config_payload_mtime = self._excel_mtime()
         self._config_payload = {
             str(config_name): list(values)
             for config_name, values in configs.items()

@@ -52,6 +52,9 @@ def test_local_worker_builds_register_and_heartbeat_requests(monkeypatch) -> Non
             "connectivity_mode": "tailscale",
             "ssh_port": 22,
         },
+        "config_error": (
+            f"Excel 文件不存在: {local_worker_module.LOCAL_PATHS['excel']}"
+        ),
     }
     assert heartbeat["command"] == CMD_WORKER_HEARTBEAT
     assert heartbeat["auth_token"] == "secret"
@@ -182,6 +185,46 @@ def test_local_worker_register_includes_local_excel_configs(monkeypatch) -> None
         "1": [1.0, 2.0, 3.0, 4.0],
         "2": [3.5, 4.5, 5.5, 6.5],
     }
+
+
+def test_local_worker_register_reports_empty_excel_error(monkeypatch) -> None:
+    import engine.local_worker as local_worker_module
+    from engine.local_worker import LocalWorker, LocalWorkerConfig
+
+    monkeypatch.setattr(local_worker_module, "read_model_configs", lambda _path: {})
+    worker = LocalWorker(LocalWorkerConfig("local-pc-01", "ocar", 9527))
+
+    request = worker.build_register_request()
+
+    assert "configs" not in request["params"]
+    assert "没有构型数据" in request["params"]["config_error"]
+
+
+def test_local_worker_reregisters_when_excel_changes(monkeypatch) -> None:
+    import engine.local_worker as local_worker_module
+    from engine.local_worker import LocalWorker, LocalWorkerConfig
+
+    monkeypatch.setattr(
+        local_worker_module,
+        "read_model_configs",
+        lambda _path: {1: [1.0, 2.0, 3.0, 4.0]},
+    )
+    worker = LocalWorker(LocalWorkerConfig("local-pc-01", "ocar", 9527))
+    worker.build_register_request()
+
+    calls: list[str] = []
+    worker.register_once = lambda: calls.append("register") or {"status": "ok"}
+    worker._send_request = lambda _request: {"status": "ok", "data": None}
+    mtimes = iter([100.0, 200.0])
+    monkeypatch.setattr(
+        local_worker_module.os.path,
+        "getmtime",
+        lambda _path: next(mtimes, 200.0),
+    )
+
+    worker.run_once()
+
+    assert calls == ["register"]
 
 
 def test_local_worker_register_reuses_cached_local_excel_configs(monkeypatch) -> None:

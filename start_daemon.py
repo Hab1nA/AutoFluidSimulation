@@ -20,7 +20,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # ---- 快速预检：已有 Daemon 运行时直接退出，不创建日志目录 ----
 from utils.process_utils import check_ipc_ready, read_pid_file, is_process_alive
-from engine.config import IPC_CONFIG
+from engine.config import IPC_CONFIG, reload_config_from_toml
+
+reload_config_from_toml()
 
 _PID_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 _DAEMON_PID_FILE = os.path.join(_PID_DIR, "daemon.pid")

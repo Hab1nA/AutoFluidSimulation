@@ -534,6 +534,7 @@ class TestFileCleanerSystemCheck:
                 "id": "WS-A",
                 "host": "172.17.135.240",
                 "reachable_host": "100.64.1.20",
+                "reachable_port": 2222,
                 "connectivity_mode": "tailscale",
                 "port": 22,
             }
@@ -547,6 +548,7 @@ class TestFileCleanerSystemCheck:
             workstation = result["workstation_checks"]["workstations"][0]
             assert workstation["host"] == "172.17.135.240"
             assert workstation["effective_host"] == "100.64.1.20"
+            assert workstation["port"] == 2222
             assert workstation["connectivity_mode"] == "tailscale"
             assert workstation["severity"] == "ok"
             assert workstation["warning"] == ""

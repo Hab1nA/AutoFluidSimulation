@@ -620,7 +620,9 @@ class FileCleaner:
                 "host": host,
                 "effective_host": effective_host,
                 "connectivity_mode": connectivity_mode,
-                "port": int(workstation.get("port", 22)),
+                "port": int(
+                    workstation.get("reachable_port", workstation.get("port", 22)) or 22
+                ),
                 "severity": severity,
                 "warning": warning,
             })

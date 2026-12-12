@@ -247,7 +247,7 @@ def _show_status() -> None:
     else:
         print("后台引擎: 未运行")
 
-    if check_ipc_ready():
+    if check_ipc_ready(IPC_CONFIG["host"], IPC_CONFIG["port"]):
         print(f"IPC 端口 {IPC_CONFIG['port']}: 已监听")
     else:
         print(f"IPC 端口 {IPC_CONFIG['port']}: 未监听")
@@ -287,7 +287,9 @@ def _run_all_mode() -> None:
     _ensure_dirs()
 
     # ---- 0. 检测是否已有 Daemon 在运行 ----
-    daemon_already_running = check_ipc_ready()
+    daemon_already_running = check_ipc_ready(
+        IPC_CONFIG["host"], IPC_CONFIG["port"]
+    )
 
     if daemon_already_running:
         print("=" * 60)

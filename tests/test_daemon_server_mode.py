@@ -542,6 +542,8 @@ def test_server_mode_uses_latest_existing_state_db_when_excel_is_missing(
     assert daemon.state.db_path == str(active_db)
     assert daemon.state.get_all_configs() == [0]
     assert daemon._config_load_error is None
+    assert daemon._config_unverified is True
+    assert daemon._config_source == "recovered_db"
 
 
 def test_server_mode_does_not_read_local_excel_on_start(monkeypatch, tmp_path) -> None:
@@ -737,6 +739,9 @@ def test_server_mode_worker_register_configs_unblocks_pipeline_start(monkeypatch
     daemon.local_worker_adapter = object()
     daemon._pipeline_ever_started = False
     daemon._config_load_error = "Excel 文件未找到: missing.xlsx"
+    daemon._config_unverified = True
+    daemon._config_source = "recovered_db"
+    daemon._worker_config_error = ""
 
     ok, data, message = daemon.handle_worker_register({
         "worker_id": "local-pc-01",
@@ -748,6 +753,8 @@ def test_server_mode_worker_register_configs_unblocks_pipeline_start(monkeypatch
     assert data["worker_id"] == "local-pc-01"
     assert message == "LocalWorker 已注册"
     assert daemon._config_load_error is None
+    assert daemon._config_unverified is False
+    assert daemon._config_source == "worker"
     assert daemon.state is not None
     assert daemon.state.get_all_configs() == [1, 2]
     assert daemon.state.db_path == str(worker_db)

@@ -139,10 +139,23 @@ class BarrierCoordinator:
         for workstation_id, config_names in self._configs_by_workstation().items():
             if self._multi_workstation_mode and workstation_id == DEFAULT_WORKSTATION_ID:
                 continue
+            # Error 是终态：失败的构型不应阻塞同一工作站其余成功构型进入 Solver。
+            statuses = self.state.get_step_status_map(
+                "meshing",
+                config_names,
+                workstation_id=workstation_id,
+            )
+            eligible = [
+                config_name
+                for config_name in config_names
+                if statuses.get(config_name) != STATUS_ERROR
+            ]
+            if not eligible:
+                continue
             if self.state.all_configs_completed_at_step(
                 "meshing",
                 workstation_id=workstation_id,
-                config_names=config_names,
+                config_names=eligible,
             ):
                 ready.add(workstation_id)
         return ready

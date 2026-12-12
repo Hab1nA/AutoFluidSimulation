@@ -265,6 +265,47 @@ def test_daemon_worker_stop_cleans_pid_file_processes(monkeypatch) -> None:
     assert data["process_cleanup"] == {"local_worker": {"status": "terminated"}}
 
 
+def test_daemon_worker_stop_cancels_remote_tasks_before_deleting_metadata(monkeypatch) -> None:
+    from engine.daemon import PipelineDaemon
+
+    calls: list[str] = []
+
+    class _RemoteExecutor:
+        def cancel_all_tracked_remote_tasks(self):
+            calls.append("cancel")
+            return {"cancelled": 2}
+
+    class _Runner:
+        def get_remote_executor(self):
+            return _RemoteExecutor()
+
+        def disconnect_ssh(self):
+            calls.append("disconnect")
+
+    class _State:
+        def delete_all_remote_tasks(self):
+            calls.append("delete")
+
+    monkeypatch.setattr("engine.daemon.cleanup_tunnel_watchdog_tasks", lambda _root: {})
+    monkeypatch.setattr(
+        "engine.daemon.cleanup_worker_processes_from_pid_files", lambda: {}
+    )
+    daemon = PipelineDaemon()
+    daemon.runner = _Runner()
+    daemon.state = _State()
+
+    ok, data, message = daemon.handle_worker_stop({})
+
+    assert ok is True
+    assert message == "所有 Worker 已停止"
+    assert calls == ["cancel", "disconnect", "delete"]
+    assert data["remote_tasks_cancelled"] == {"cancelled": 2}
+
+    calls.clear()
+    daemon.handle_worker_stop({"preserve_remote_tasks": True})
+    assert calls == ["disconnect"]
+
+
 def test_daemon_shutdown_stops_autostarted_local_worker_and_pid_files(monkeypatch) -> None:
     from engine.daemon import PipelineDaemon
 
@@ -295,3 +336,29 @@ def test_daemon_shutdown_stops_autostarted_local_worker_and_pid_files(monkeypatc
 
     assert calls == ["terminate", "wait:5", "pid_cleanup", "release"]
     assert daemon._local_worker_process is None
+
+
+def test_worker_config_error_keeps_configs_unverified_and_blocks_start(monkeypatch) -> None:
+    from engine.daemon import PipelineDaemon
+
+    monkeypatch.setenv("AUTOFLUID_SERVER_MODE", "server")
+    daemon = PipelineDaemon()
+    daemon._config_unverified = True
+    daemon._ensure_local_worker_autostarted = lambda: None
+    daemon.state = object()
+    daemon.scheduler = object()
+
+    ok, _worker, message = daemon.handle_worker_register({
+        "worker_id": "local-pc-01",
+        "config_error": "Excel 中没有构型数据",
+    })
+
+    assert ok is True
+    assert message == "LocalWorker 已注册"
+    assert daemon._config_unverified is True
+    assert "Excel 中没有构型数据" in daemon._worker_config_error
+
+    ok, _data, message = daemon.handle_start({})
+
+    assert ok is False
+    assert "构型配置尚未验证" in message
