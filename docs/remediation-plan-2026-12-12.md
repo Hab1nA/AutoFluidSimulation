@@ -381,10 +381,18 @@ cargo test
 - `UpdateFeature` 可能是 bool 属性而非方法；改为兼容读取并回读 `Updatable`。
 - 探测脚本增加了 dirty 文档保护和 `--allow-empty-excel`。
 
+### 部署状态（2026-12-13 01:35）
+
+- GitHub `main` 已推送到 `5f618df`。
+- violet 已备份 `autofluid_config.toml` 为 `autofluid_config.toml.bak-20261213`，并 `git pull --ff-only` 到 `5f618df`；服务器本地配置修改保留。
+- violet daemon 当前仍在跑旧进程：构型 6004 Solver 正在运行（约 716/1000 步），为避免中断求解，未立即重启。
+- 已启动本地守护轮询：等引擎空闲（无 Running/Retrying/UnknownRemote）后自动执行 `/home/xkz/apps/autofluid-ops/stop.sh` + `start.sh`；若期间有新批次启动则继续等待。
+
 ### 仍未闭环
 
 - 设计表参数级校验：构型名相同、仅参数值变化时，仍依赖 OpenDoc6 前的首选项 + UpdateTable；`IDesignTable.Attach()` 会让 SW 可见，未采用。需一份有构型的有效 Excel 做完整 `UpdateTable` 验证（当前模型 5 构型、Excel 0 构型，无法比对）。
 - server 模式子进程被强杀时，Excel 快照只存在内存；持久化快照 + 启动恢复尚未实现。
+- `_restore_design_table_snapshot()` 仍无法区分 SW 回写与用户在导出期间手动保存；按“源 Excel 在流水线期间只读”的约定处理，发生字节变化会恢复快照并记录 warning。
 - 无 `[[workstations]]` 的 legacy 模式下，设置页仍显示部分不适用字段（写入为空操作），当前生产配置使用 `[[workstations]]`，未阻塞。
 - 服务端 IPC 就绪探测在默认命令下使用前端配置 host；当前部署用 `AUTOFLUID_SERVER_DAEMON_START_CMD` 覆盖，默认路径仍需实机验证。
 - 服务器 violet 的仓库仍有本地 `autofluid_config.toml` 修改且落后若干提交，未自动 pull；部署需先备份/合并再重启 daemon。
