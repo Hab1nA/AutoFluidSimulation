@@ -474,7 +474,7 @@ impl SettingCategory {
     pub fn field_count(self) -> usize {
         match self {
             SettingCategory::LocalPaths => 6,
-            SettingCategory::RemoteConnection => 4,
+            SettingCategory::RemoteConnection => 11,
             SettingCategory::RemoteDirs => 11,
             SettingCategory::StepPatterns => 6,
             SettingCategory::SolidWorks => 5,
@@ -498,10 +498,17 @@ impl SettingCategory {
                 _ => panic!("LocalPaths: invalid field index {idx}"),
             },
             SettingCategory::RemoteConnection => match idx {
-                0 => "host",
-                1 => "port",
-                2 => "username",
-                3 => "password",
+                0 => "id",
+                1 => "host",
+                2 => "port",
+                3 => "username",
+                4 => "auth_method",
+                5 => "key_filename",
+                6 => "reachable_host",
+                7 => "reachable_port",
+                8 => "connectivity_mode",
+                9 => "password",
+                10 => "notes",
                 _ => panic!("RemoteConnection: invalid field index {idx}"),
             },
             SettingCategory::RemoteDirs => match idx {
@@ -593,10 +600,17 @@ impl SettingCategory {
                 _ => panic!("LocalPaths: invalid field index {idx}"),
             },
             SettingCategory::RemoteConnection => match idx {
-                0 => "主机地址",
-                1 => "SSH端口",
-                2 => "用户名",
-                3 => "密码",
+                0 => "工作站ID",
+                1 => "Tailscale地址",
+                2 => "SSH端口",
+                3 => "用户名",
+                4 => "认证方式",
+                5 => "密钥文件",
+                6 => "实际连接地址",
+                7 => "实际连接端口",
+                8 => "连通模式",
+                9 => "密码(仅本机)",
+                10 => "备注",
                 _ => panic!("RemoteConnection: invalid field index {idx}"),
             },
             SettingCategory::RemoteDirs => match idx {
@@ -771,6 +785,8 @@ pub struct SettingsState {
     pub undo_stack: Vec<UndoEntry>,
     pub saved: bool,
     pub save_error: Option<String>,
+    /// 配置文件读取失败时禁止保存，避免用默认值覆盖真实配置。
+    pub load_error: Option<String>,
     /// Mouse hover tracking: (category_index, field_index, workstation_index)
     pub hovered_field: Option<(usize, usize, Option<usize>)>,
     /// Click animation highlight (short-lived, ~20ms)
@@ -787,7 +803,10 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn new() -> Self {
-        let mut config = config_io::load_config().unwrap_or_default();
+        let (mut config, load_error) = match config_io::load_config() {
+            Ok(config) => (config, None),
+            Err(error) => (SettingsConfig::default(), Some(error)),
+        };
         // 密码始终从 .env 文件读取（TOML 中不存储密码）
         config_io::apply_env_passwords(&mut config);
         Self {
@@ -800,7 +819,8 @@ impl SettingsState {
             buffer: TextBuffer::new(),
             undo_stack: Vec::new(),
             saved: false,
-            save_error: None,
+            save_error: load_error.clone(),
+            load_error,
             hovered_field: None,
             clicked_field: None,
             field_click_time: None,
@@ -824,6 +844,7 @@ impl SettingsState {
             undo_stack: Vec::new(),
             saved: false,
             save_error: None,
+            load_error: None,
             hovered_field: None,
             clicked_field: None,
             field_click_time: None,
@@ -850,6 +871,35 @@ impl SettingsState {
         self.focus.category_index = category_index;
         self.focus.field_index = field_index;
         self.focus.workstation_index = workstation_index;
+        self.sync_workstation_focus();
+    }
+
+    fn workstation_scoped_default(
+        &self,
+        category: SettingCategory,
+        field_index: usize,
+    ) -> Option<usize> {
+        if category_field_is_workstation_scoped(category, field_index)
+            && !self.config.workstations.is_empty()
+        {
+            Some(
+                self.workstation_column_offset
+                    .min(self.config.workstations.len().saturating_sub(1)),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn sync_workstation_focus(&mut self) {
+        let category = self.current_category();
+        let field_index = self.focus.field_index;
+        if !category_field_is_workstation_scoped(category, field_index) {
+            self.focus.workstation_index = None;
+        } else if self.focus.workstation_index.is_none() {
+            let default = self.workstation_scoped_default(category, field_index);
+            self.focus.workstation_index = default;
+        }
     }
 
     pub fn is_editing_field(&self) -> bool {
@@ -857,8 +907,8 @@ impl SettingsState {
     }
 
     pub fn get_field_value(&self, category: SettingCategory, idx: usize) -> String {
-        if self.focus.workstation_index.is_some()
-            && category_field_is_workstation_scoped(category, idx)
+        if category_field_is_workstation_scoped(category, idx)
+            && (!self.config.workstations.is_empty() || self.focus.workstation_index.is_some())
         {
             return self.get_workstation_field_value(
                 self.focus.workstation_index_or_default(),
@@ -885,10 +935,11 @@ impl SettingsState {
                 _ => String::new(),
             },
             SettingCategory::RemoteConnection => match idx {
-                0 => field_val!(self.config.remote_config, host, string),
-                1 => field_val!(self.config.remote_config, port),
-                2 => field_val!(self.config.remote_config, username, string),
-                3 => field_val!(self.config.remote_config, password, string),
+                0 => "default".to_string(),
+                1 => field_val!(self.config.remote_config, host, string),
+                2 => field_val!(self.config.remote_config, port),
+                3 => field_val!(self.config.remote_config, username, string),
+                9 => field_val!(self.config.remote_config, password, string),
                 _ => String::new(),
             },
             SettingCategory::RemoteDirs => match idx {
@@ -990,10 +1041,20 @@ impl SettingsState {
         let workstation = self.workstation_or_legacy(workstation_index);
         match category {
             SettingCategory::RemoteConnection => match idx {
-                0 => workstation.host,
-                1 => workstation.port.to_string(),
-                2 => workstation.username,
-                3 => workstation.password,
+                0 => workstation.id,
+                1 => workstation.host,
+                2 => workstation.port.to_string(),
+                3 => workstation.username,
+                4 => workstation.auth_method,
+                5 => workstation.key_filename,
+                6 => workstation.reachable_host,
+                7 => workstation
+                    .reachable_port
+                    .map(|port| port.to_string())
+                    .unwrap_or_default(),
+                8 => workstation.connectivity_mode,
+                9 => workstation.password,
+                10 => workstation.notes,
                 _ => String::new(),
             },
             SettingCategory::RemoteDirs => match idx {
@@ -1030,8 +1091,8 @@ impl SettingsState {
     }
 
     pub fn set_field_value(&mut self, category: SettingCategory, idx: usize, value: &str) {
-        if self.focus.workstation_index.is_some()
-            && category_field_is_workstation_scoped(category, idx)
+        if category_field_is_workstation_scoped(category, idx)
+            && (!self.config.workstations.is_empty() || self.focus.workstation_index.is_some())
         {
             self.set_workstation_field_value(
                 self.focus.workstation_index_or_default(),
@@ -1052,14 +1113,14 @@ impl SettingsState {
                 _ => {}
             },
             SettingCategory::RemoteConnection => match idx {
-                0 => self.config.remote_config.host = value.to_string(),
-                1 => {
+                1 => self.config.remote_config.host = value.to_string(),
+                2 => {
                     if let Ok(p) = value.parse::<u16>() {
                         self.config.remote_config.port = p;
                     }
                 }
-                2 => self.config.remote_config.username = value.to_string(),
-                3 => self.config.remote_config.password = value.to_string(),
+                3 => self.config.remote_config.username = value.to_string(),
+                9 => self.config.remote_config.password = value.to_string(),
                 _ => {}
             },
             SettingCategory::RemoteDirs => match idx {
@@ -1276,14 +1337,35 @@ impl SettingsState {
         };
         match category {
             SettingCategory::RemoteConnection => match idx {
-                0 => workstation.host = value.to_string(),
-                1 => {
+                0 if !value.trim().is_empty() => {
+                    workstation.id = value.trim().to_string();
+                }
+                1 => workstation.host = value.to_string(),
+                2 => {
                     if let Ok(port) = value.parse::<u16>() {
                         workstation.port = port;
                     }
                 }
-                2 => workstation.username = value.to_string(),
-                3 => workstation.password = value.to_string(),
+                3 => workstation.username = value.to_string(),
+                4 => {
+                    let method = value.trim().to_ascii_lowercase();
+                    if matches!(method.as_str(), "key" | "password" | "none") {
+                        workstation.auth_method = method;
+                    }
+                }
+                5 => workstation.key_filename = value.to_string(),
+                6 => workstation.reachable_host = value.to_string(),
+                7 => {
+                    let trimmed = value.trim();
+                    workstation.reachable_port = if trimmed.is_empty() {
+                        None
+                    } else {
+                        trimmed.parse::<u16>().ok()
+                    };
+                }
+                8 => workstation.connectivity_mode = value.trim().to_string(),
+                9 => workstation.password = value.to_string(),
+                10 => workstation.notes = value.to_string(),
                 _ => {}
             },
             SettingCategory::RemoteDirs => match idx {
@@ -1317,8 +1399,8 @@ impl SettingsState {
         } else if self.focus.category_index > 0 {
             self.focus.category_index -= 1;
             self.focus.field_index = self.current_category().field_count().saturating_sub(1);
-            self.focus.workstation_index = None;
         }
+        self.sync_workstation_focus();
     }
 
     pub fn move_focus_down(&mut self) {
@@ -1328,8 +1410,8 @@ impl SettingsState {
         } else if self.focus.category_index + 1 < SettingCategory::ALL.len() {
             self.focus.category_index += 1;
             self.focus.field_index = 0;
-            self.focus.workstation_index = None;
         }
+        self.sync_workstation_focus();
     }
 
     pub fn move_focus_next(&mut self) {
@@ -1339,12 +1421,11 @@ impl SettingsState {
         } else if self.focus.category_index + 1 < SettingCategory::ALL.len() {
             self.focus.category_index += 1;
             self.focus.field_index = 0;
-            self.focus.workstation_index = None;
         } else {
             self.focus.category_index = 0;
             self.focus.field_index = 0;
-            self.focus.workstation_index = None;
         }
+        self.sync_workstation_focus();
     }
 
     pub fn move_focus_prev(&mut self) {
@@ -1353,15 +1434,14 @@ impl SettingsState {
         } else if self.focus.category_index > 0 {
             self.focus.category_index -= 1;
             self.focus.field_index = self.current_category().field_count().saturating_sub(1);
-            self.focus.workstation_index = None;
         } else {
             let last_idx = SettingCategory::ALL.len() - 1;
             self.focus.category_index = last_idx;
             self.focus.field_index = SettingCategory::ALL[last_idx]
                 .field_count()
                 .saturating_sub(1);
-            self.focus.workstation_index = None;
         }
+        self.sync_workstation_focus();
     }
 
     pub fn scroll_workstation_columns_left(&mut self, visible_columns: usize) {
@@ -1520,6 +1600,13 @@ impl SettingsState {
     }
 
     pub fn save(&self) -> Result<(), Vec<ValidationError>> {
+        if let Some(error) = &self.load_error {
+            return Err(vec![ValidationError {
+                field_name: "load".to_string(),
+                message: format!("配置文件读取失败，禁止覆盖保存: {error}"),
+                severity: crate::settings::validation::Severity::Error,
+            }]);
+        }
         let errors = validate_config(&self.config);
         if errors
             .iter()
@@ -1741,12 +1828,72 @@ fluent_path = 'D:\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
     }
 
     #[test]
+    fn save_refuses_when_config_load_failed() {
+        let mut state = SettingsState::default_for_tests();
+        state.load_error = Some("TOML parse error".to_string());
+
+        assert!(state.save().is_err());
+    }
+
+    #[test]
+    fn keyboard_focus_defaults_to_first_workstation_column() {
+        let mut state = SettingsState::default_for_tests();
+        state.config.workstations = vec![WorkstationConfig {
+            id: "ocar".to_string(),
+            host: "100.116.62.77".to_string(),
+            ..Default::default()
+        }];
+        state.config.remote_config.host = "legacy-host".to_string();
+
+        state.set_focus(1, 1, None); // RemoteConnection.host
+
+        assert_eq!(state.focus.workstation_index, Some(0));
+        assert_eq!(
+            state.get_field_value(SettingCategory::RemoteConnection, 1),
+            "100.116.62.77"
+        );
+        state.begin_edit_current_field();
+        state.buffer = TextBuffer::with_text("10.0.0.1".to_string());
+        state.commit_edit_current_field();
+
+        assert_eq!(state.config.workstations[0].host, "10.0.0.1");
+        assert_eq!(state.config.remote_config.host, "legacy-host");
+    }
+
+    #[test]
+    fn workstation_connection_fields_round_trip() {
+        let mut state = SettingsState::default_for_tests();
+        state.ensure_workstation_index(0);
+
+        for (idx, value) in [
+            (0, "ocar"),
+            (4, "key"),
+            (5, "/home/xkz/.ssh/ocar_media"),
+            (6, "127.0.0.1"),
+            (7, "2222"),
+            (8, "tailscale"),
+            (10, "single workstation"),
+        ] {
+            state.set_workstation_field_value(0, SettingCategory::RemoteConnection, idx, value);
+            assert_eq!(
+                state.get_workstation_field_value(0, SettingCategory::RemoteConnection, idx),
+                value
+            );
+        }
+        assert_eq!(state.config.workstations[0].id, "ocar");
+        assert_eq!(state.config.workstations[0].auth_method, "key");
+        assert_eq!(state.config.workstations[0].reachable_port, Some(2222));
+        assert_eq!(state.config.workstations[0].connectivity_mode, "tailscale");
+        assert_eq!(state.config.workstations[0].notes, "single workstation");
+    }
+
+    #[test]
     fn workstation_field_edit_creates_ws_d_with_stable_id() {
         let mut state = SettingsState::default_for_tests();
         state.set_workstation_field_value(
             3,
             SettingCategory::RemoteConnection,
-            0,
+            1,
             "172.17.135.200",
         );
 
@@ -2050,20 +2197,20 @@ fluent_path = 'C:\Program Files\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
         state.config.local_paths.sw_model = sw_model.to_string_lossy().into_owned();
         state.config.local_paths.excel = excel.to_string_lossy().into_owned();
         assert_eq!(
-            state.get_workstation_field_value(0, SettingCategory::RemoteConnection, 3),
+            state.get_workstation_field_value(0, SettingCategory::RemoteConnection, 9),
             "old-a"
         );
         assert_eq!(
-            state.get_workstation_field_value(1, SettingCategory::RemoteConnection, 3),
+            state.get_workstation_field_value(1, SettingCategory::RemoteConnection, 9),
             "old-b"
         );
         assert_eq!(
-            state.get_workstation_field_value(2, SettingCategory::RemoteConnection, 3),
+            state.get_workstation_field_value(2, SettingCategory::RemoteConnection, 9),
             "old-c"
         );
 
         for (workstation_index, password) in ["new-a", "new-b", "new-c"].iter().enumerate() {
-            state.set_focus(1, 3, Some(workstation_index));
+            state.set_focus(1, 9, Some(workstation_index));
             state.begin_edit_current_field();
             assert_eq!(
                 state.buffer.text,
@@ -2095,15 +2242,15 @@ fluent_path = 'C:\Program Files\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
         std::env::set_current_dir(previous_dir).expect("restore cwd");
 
         assert_eq!(
-            reopened.get_workstation_field_value(0, SettingCategory::RemoteConnection, 3),
+            reopened.get_workstation_field_value(0, SettingCategory::RemoteConnection, 9),
             "new-a"
         );
         assert_eq!(
-            reopened.get_workstation_field_value(1, SettingCategory::RemoteConnection, 3),
+            reopened.get_workstation_field_value(1, SettingCategory::RemoteConnection, 9),
             "new-b"
         );
         assert_eq!(
-            reopened.get_workstation_field_value(2, SettingCategory::RemoteConnection, 3),
+            reopened.get_workstation_field_value(2, SettingCategory::RemoteConnection, 9),
             "new-c"
         );
 
@@ -2325,12 +2472,12 @@ project_dir = "/srv/autofluid"
 
     #[test]
     fn is_password_field_identifies_remote_connection_password() {
-        // RemoteConnection.password is at idx 3
-        assert!(SettingCategory::RemoteConnection.is_password_field(3));
+        // RemoteConnection.password is at idx 9
+        assert!(SettingCategory::RemoteConnection.is_password_field(9));
         // Other fields in RemoteConnection are not password fields
-        assert!(!SettingCategory::RemoteConnection.is_password_field(0)); // host
-        assert!(!SettingCategory::RemoteConnection.is_password_field(1)); // port
-        assert!(!SettingCategory::RemoteConnection.is_password_field(2)); // username
+        assert!(!SettingCategory::RemoteConnection.is_password_field(1)); // host
+        assert!(!SettingCategory::RemoteConnection.is_password_field(2)); // port
+        assert!(!SettingCategory::RemoteConnection.is_password_field(3)); // username
                                                                           // Other categories are never password fields
         assert!(!SettingCategory::LocalPaths.is_password_field(0));
         assert!(!SettingCategory::GlobalSettings.is_password_field(0));
@@ -2353,7 +2500,7 @@ project_dir = "/srv/autofluid"
     fn field_count_matches_all_categories() {
         // Verify field_count is consistent across all categories
         assert_eq!(SettingCategory::LocalPaths.field_count(), 6);
-        assert_eq!(SettingCategory::RemoteConnection.field_count(), 4);
+        assert_eq!(SettingCategory::RemoteConnection.field_count(), 11);
         assert_eq!(SettingCategory::RemoteDirs.field_count(), 11);
         assert_eq!(SettingCategory::StepPatterns.field_count(), 6);
         assert_eq!(SettingCategory::SolidWorks.field_count(), 5);
@@ -2507,7 +2654,7 @@ project_dir = "/srv/autofluid"
             "local_paths.sw_exe"
         );
         assert_eq!(
-            SettingCategory::RemoteConnection.field_full_name(0),
+            SettingCategory::RemoteConnection.field_full_name(1),
             "remote_config.host"
         );
         assert_eq!(

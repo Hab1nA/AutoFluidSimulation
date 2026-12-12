@@ -122,6 +122,9 @@ pub struct EngineInfo {
     pub daemon_started_at_display: Option<String>,
     pub daemon_uptime_seconds: Option<u64>,
     pub config_load_error: Option<String>,
+    pub config_unverified: bool,
+    pub config_source: String,
+    pub worker_config_error: String,
     pub solver_progress: Option<SolverProgress>,
     pub solver_progress_by_config: BTreeMap<u64, SolverProgress>,
 }
@@ -418,6 +421,20 @@ impl AppState {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
+            self.engine_info.config_unverified = obj
+                .get("config_unverified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.engine_info.config_source = obj
+                .get("config_source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            self.engine_info.worker_config_error = obj
+                .get("worker_config_error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             self.engine_info.solver_progress =
                 obj.get("solver_progress").and_then(parse_solver_progress);
             self.engine_info.solver_progress_by_config = obj
@@ -579,27 +596,22 @@ impl AppState {
             engine_status: "stopped".to_string(),
             ..Default::default()
         };
+        // daemon 已停止，LW/SSH/构型表都是上一次快照，继续显示会误导。
+        self.health_info = HealthInfo::default();
+        self.config_workstations.clear();
+        self.status_data.clear();
+        self.configs.clear();
         self.needs_redraw = true;
     }
 
     fn info_bar_parts(&self) -> Vec<InfoBarPart> {
         let ipc = ok_label(Some(self.connected));
         let local_worker = ok_label(self.health_info.local_worker_online);
-        let local_server = if self.health_info.local_ipc_tunnel_direct {
-            "直连"
-        } else {
-            ok_label(self.health_info.local_ipc_tunnel_ok)
-        };
-        let server_local = status_label(self.health_info.server_to_local_ssh.as_deref());
-        let mut parts = vec![InfoBarPart::plain("  IPC:")];
+        let mut parts = vec![InfoBarPart::plain("  daemon:")];
         push_status_part(&mut parts, ipc);
-        parts.push(InfoBarPart::plain(" │ LW:"));
+        parts.push(InfoBarPart::plain(" │ LocalWorker:"));
         push_status_part(&mut parts, local_worker);
-        parts.push(InfoBarPart::plain(" │ L→S:"));
-        push_status_part(&mut parts, local_server);
-        parts.push(InfoBarPart::plain(" │ S→L:"));
-        push_status_part(&mut parts, server_local);
-        parts.push(InfoBarPart::plain(" │ S→W:"));
+        parts.push(InfoBarPart::plain(" │ SSH:"));
         if self.health_info.workstation_ssh_details.is_empty() {
             push_status_part(
                 &mut parts,
@@ -620,6 +632,12 @@ impl AppState {
         if self.engine_info.config_load_error.is_some() {
             parts.push(InfoBarPart::plain(" │ 配置:"));
             parts.push(InfoBarPart::status("错误"));
+        } else if self.engine_info.config_unverified {
+            parts.push(InfoBarPart::plain(" │ 配置:"));
+            parts.push(InfoBarPart::status("未验证"));
+        } else if !self.engine_info.worker_config_error.is_empty() {
+            parts.push(InfoBarPart::plain(" │ 配置:"));
+            parts.push(InfoBarPart::status("告警"));
         }
         parts.push(InfoBarPart::plain(format!(
             " │ 构型:{}",
@@ -754,7 +772,7 @@ impl InfoBarPart {
         let color = match text.as_str() {
             "OK" | "运行中" | "已通过" => Some(InfoBarColor::Success),
             "断" | "已停止" | "未通过" | "错误" => Some(InfoBarColor::Error),
-            "旧" => Some(InfoBarColor::Warning),
+            "旧" | "未验证" | "告警" => Some(InfoBarColor::Warning),
             _ => None,
         };
         Self { text, color }
@@ -773,15 +791,17 @@ impl InfoBarPart {
 }
 
 fn workstation_ssh_part(workstation_id: &str, status: &str) -> InfoBarPart {
-    let color = match status {
-        "ok" => Some(InfoBarColor::Success),
-        "stale" => Some(InfoBarColor::Warning),
-        "disconnected" => Some(InfoBarColor::Error),
-        value if value.starts_with("error:") => Some(InfoBarColor::Error),
-        _ => None,
+    let label = workstation_barrier_label(workstation_id);
+    let (suffix, color) = match status {
+        "ok" => ("OK", Some(InfoBarColor::Success)),
+        "stale" => ("旧", Some(InfoBarColor::Warning)),
+        "disconnected" => ("断", Some(InfoBarColor::Error)),
+        "unknown" => ("未检查", None),
+        value if value.starts_with("error:") => ("断", Some(InfoBarColor::Error)),
+        _ => (status, None),
     };
     InfoBarPart {
-        text: workstation_barrier_label(workstation_id),
+        text: format!("{label}:{suffix}"),
         color,
     }
 }
@@ -926,18 +946,16 @@ mod tests {
 
         let text = state.info_bar_text();
 
-        assert!(text.contains("IPC:OK"));
-        assert!(text.contains("LW:OK"));
-        assert!(text.contains("L→S:OK"));
-        assert!(text.contains("S→L:OK"));
-        assert!(text.contains("S→W:断"));
+        assert!(text.contains("daemon:OK"));
+        assert!(text.contains("LocalWorker:OK"));
+        assert!(text.contains("SSH:断"));
         assert!(text.contains("引擎:运行中"));
         assert!(text.contains("构型:3"));
         assert!(text.contains("屏障:已通过"));
     }
 
     #[test]
-    fn info_bar_text_labels_direct_local_worker_link() {
+    fn info_bar_hides_legacy_tunnel_arrows() {
         let mut state = AppState::default();
         state.connected = true;
         state.health_info.local_worker_online = Some(true);
@@ -945,7 +963,20 @@ mod tests {
 
         let text = state.info_bar_text();
 
-        assert!(text.contains("S→L:直连"));
+        assert!(text.contains("LocalWorker:OK"));
+        assert!(!text.contains("S→L"));
+        assert!(!text.contains("L→S"));
+    }
+
+    #[test]
+    fn info_bar_text_labels_unverified_configs() {
+        let mut state = AppState::default();
+        state.connected = true;
+        state.engine_info.config_unverified = true;
+
+        let text = state.info_bar_text();
+
+        assert!(text.contains("配置:未验证"));
     }
 
     #[test]
@@ -983,8 +1014,7 @@ mod tests {
 
         let text = state.info_bar_text();
 
-        assert!(text.contains("S→W:A | B | C | D"));
-        assert!(!text.contains("S→W:旧"));
+        assert!(text.contains("SSH:A:OK | B:断 | C:旧 | D:未检查"));
     }
 
     #[test]
@@ -1010,10 +1040,10 @@ mod tests {
 
         let line = state.info_bar_line();
 
-        assert_span_color(&line, "A", Some(state.theme.success));
-        assert_span_color(&line, "B", Some(state.theme.error));
-        assert_span_color(&line, "C", Some(state.theme.warning));
-        assert_span_color(&line, "D", Some(state.theme.gray_5));
+        assert_span_color(&line, "A:OK", Some(state.theme.success));
+        assert_span_color(&line, "B:断", Some(state.theme.error));
+        assert_span_color(&line, "C:旧", Some(state.theme.warning));
+        assert_span_color(&line, "D:未检查", Some(state.theme.gray_5));
     }
 
     #[test]
@@ -1033,7 +1063,6 @@ mod tests {
         assert_span_color(&line, "断", Some(state.theme.error));
         assert_span_color(&line, "运行中", Some(state.theme.success));
         assert_span_color(&line, "未通过", Some(state.theme.error));
-        assert_span_color(&line, "未知", Some(state.theme.gray_5));
         assert_span_color(&line, " │ 引擎:", Some(state.theme.gray_5));
     }
 
@@ -1104,21 +1133,27 @@ mod tests {
     }
 
     #[test]
-    fn info_bar_text_distinguishes_direct_ipc_endpoint() {
+    fn info_bar_reports_daemon_connection_for_remote_endpoint() {
         let mut state = AppState::default();
         state.connected = true;
         state.update_local_ipc_tunnel("ocar", true);
 
-        assert!(state.info_bar_text().contains("L→S:直连"));
+        let text = state.info_bar_text();
+
+        assert!(text.contains("daemon:OK"));
+        assert!(!text.contains("L→S"));
     }
 
     #[test]
-    fn info_bar_text_treats_local_ipc_endpoint_as_tunnel_status() {
+    fn info_bar_reports_daemon_connection_for_local_endpoint() {
         let mut state = AppState::default();
         state.connected = true;
         state.update_local_ipc_tunnel("127.0.0.1", true);
 
-        assert!(state.info_bar_text().contains("L→S:OK"));
+        let text = state.info_bar_text();
+
+        assert!(text.contains("daemon:OK"));
+        assert!(!text.contains("L→S"));
     }
 
     #[test]
@@ -1333,9 +1368,20 @@ mod tests {
             remaining_sec: 9.0,
             updated_at: Some(1718000000.0),
         });
+        state.health_info.local_worker_online = Some(true);
+        state.configs = vec![1, 2];
+        state.status_data.insert(
+            "1".to_string(),
+            [("sw".to_string(), "Completed".to_string())]
+                .into_iter()
+                .collect(),
+        );
 
         state.mark_daemon_stopped();
 
+        assert!(state.health_info.local_worker_online.is_none());
+        assert!(state.configs.is_empty());
+        assert!(state.status_data.is_empty());
         assert!(!state.connected);
         assert!(!state.settings_locked());
         assert_eq!(state.engine_info.engine_status, "stopped");

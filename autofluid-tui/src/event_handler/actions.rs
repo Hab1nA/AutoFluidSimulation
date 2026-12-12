@@ -80,7 +80,7 @@ pub fn save_settings(
             ss.commit_edit_current_field();
         }
         ss.validation_errors.clear();
-        ss.save_error = None;
+        ss.save_error = ss.load_error.clone();
         match ss.save() {
             Ok(()) => {
                 ss.saved = true;
@@ -94,6 +94,17 @@ pub fn save_settings(
                     Ok(synced) => {
                         if synced {
                             log_buffer.push_info("✅ 配置已同步到服务器".to_string());
+                            if ss
+                                .config
+                                .workstations
+                                .iter()
+                                .any(|workstation| !workstation.password.is_empty())
+                            {
+                                log_buffer.push_info(
+                                    "ℹ️ SSH 密码仅写入本机 .env，未同步到服务器；服务器如需密码认证请单独配置"
+                                        .to_string(),
+                                );
+                            }
                         }
                         true
                     }

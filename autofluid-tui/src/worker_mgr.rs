@@ -2019,8 +2019,11 @@ mod tests {
             .expect("spawn test process");
 
         let mut proc: Option<Child> = Some(child);
-        // Wait a bit for the process to exit
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Wait for the process to exit; CI/loaded machines can take longer than 100ms.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while WorkerManager::is_process_running(&mut proc) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert!(!WorkerManager::is_process_running(&mut proc));
     }
 

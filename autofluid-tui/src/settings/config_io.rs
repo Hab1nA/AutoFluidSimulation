@@ -23,9 +23,63 @@ pub fn load_config() -> Result<SettingsConfig, String> {
     Ok(config)
 }
 
+fn strip_password_keys(value: &mut toml::Value) {
+    match value {
+        toml::Value::Table(table) => {
+            table.remove("password");
+            for (_, nested) in table.iter_mut() {
+                strip_password_keys(nested);
+            }
+        }
+        toml::Value::Array(items) => {
+            for item in items {
+                strip_password_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn merge_preserving_unknown(old: &mut toml::Value, new: toml::Value) {
+    match (old, new) {
+        (toml::Value::Table(old_table), toml::Value::Table(new_table)) => {
+            for (key, new_value) in new_table {
+                if let Some(old_value) = old_table.get_mut(&key) {
+                    merge_preserving_unknown(old_value, new_value);
+                } else {
+                    old_table.insert(key, new_value);
+                }
+            }
+        }
+        (toml::Value::Array(old_items), toml::Value::Array(new_items)) => {
+            let mut merged = Vec::with_capacity(new_items.len());
+            for (index, new_item) in new_items.into_iter().enumerate() {
+                if let Some(old_item) = old_items.get_mut(index) {
+                    merge_preserving_unknown(old_item, new_item);
+                    merged.push(old_item.clone());
+                } else {
+                    merged.push(new_item);
+                }
+            }
+            *old_items = merged;
+        }
+        (old_value, new_value) => *old_value = new_value,
+    }
+}
+
 pub fn save_config(config: &SettingsConfig) -> Result<(), String> {
     let path = config_file_path();
-    let toml_str = toml::to_string_pretty(config).map_err(|e| format!("序列化配置失败: {}", e))?;
+    let mut value = toml::Value::try_from(config).map_err(|e| format!("序列化配置失败: {}", e))?;
+    if let Ok(existing) = fs::read_to_string(&path) {
+        if let Ok(mut old_value) = existing.parse::<toml::Value>() {
+            // 密码只存 .env，不能在 TOML 里被“未知字段保留”重新带回来。
+            strip_password_keys(&mut old_value);
+            // 保留 Python 支持但 Rust 结构体未建模的字段/旧段。
+            merge_preserving_unknown(&mut old_value, value);
+            value = old_value;
+        }
+    }
+    let toml_str = toml::to_string_pretty(&value).map_err(|e| format!("序列化配置失败: {}", e))?;
 
     let tmp_path = path.with_extension("toml.tmp");
     let mut file =
@@ -106,10 +160,19 @@ pub fn apply_env_passwords(config: &mut SettingsConfig) {
         let key = workstation_password_env_key(workstation);
         if let Some(password) = env_values.get(&key) {
             workstation.password = password.clone();
-            if password.trim().is_empty() && !workstation.auth_method.eq_ignore_ascii_case("key") {
+            // TOML 的 auth_method 是权威值；.env 只提供凭据。
+            // 只有 TOML 未显式指定认证方式时才根据密码推断。
+            if workstation.auth_method.trim().is_empty() {
+                workstation.auth_method = if password.trim().is_empty() {
+                    "none".to_string()
+                } else {
+                    "password".to_string()
+                };
+            } else if password.trim().is_empty()
+                && workstation.auth_method.eq_ignore_ascii_case("password")
+            {
+                // 显式空密码表示该工作站无密码；不要覆盖 key 认证。
                 workstation.auth_method = "none".to_string();
-            } else if !password.trim().is_empty() {
-                workstation.auth_method = "password".to_string();
             }
         }
     }
@@ -234,6 +297,49 @@ scdoc_dir = ''
         let config = config.expect("load config from project root");
 
         assert_eq!(config.local_paths.sw_exe, r"C:\AutoFluid\Test\SLDWORKS.exe");
+
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn save_config_preserves_unmodelled_toml_keys() {
+        let _guard = cwd_lock().lock().expect("lock cwd");
+        let project_dir = unique_temp_project_dir();
+        std::fs::create_dir_all(&project_dir).expect("create project dir");
+        std::fs::write(project_dir.join("start_daemon.py"), "").expect("write project marker");
+        std::fs::write(
+            project_dir.join("autofluid_config.toml"),
+            r#"[local_paths]
+sw_exe = 'C:\sw.exe'
+sw_model = 'C:\model.SLDPRT'
+excel = 'C:\model.xlsx'
+step_dir = 'C:\step'
+sc_exe = 'C:\sc.exe'
+scdoc_dir = 'C:\scdoc'
+sc_script = 'C:\custom_script.py'
+
+[engine_config]
+custom_legacy = 7
+
+[solver]
+solver_timeout = 10
+solver_startup_timeout = 99
+"#,
+        )
+        .expect("write config");
+
+        let previous_dir = std::env::current_dir().expect("current dir");
+        std::env::set_current_dir(&project_dir).expect("set cwd");
+        let config = load_config().expect("load config");
+        save_config(&config).expect("save config");
+        std::env::set_current_dir(previous_dir).expect("restore cwd");
+
+        let contents =
+            std::fs::read_to_string(project_dir.join("autofluid_config.toml")).expect("read toml");
+        assert!(contents.contains("[engine_config]"));
+        assert!(contents.contains("custom_legacy = 7"));
+        assert!(contents.contains("solver_startup_timeout = 99"));
+        assert!(contents.contains("sc_script ="));
 
         let _ = std::fs::remove_dir_all(project_dir);
     }
@@ -394,6 +500,41 @@ scdoc_dir = ''
         std::env::set_current_dir(previous_dir).expect("restore cwd");
 
         assert_eq!(config.workstations[0].password, "toml-a");
+
+        let _ = std::fs::remove_dir_all(project_dir);
+    }
+
+    #[test]
+    fn apply_env_passwords_preserves_key_auth_method() {
+        let _guard = cwd_lock().lock().expect("lock cwd");
+        let project_dir = unique_temp_project_dir();
+        std::fs::create_dir_all(&project_dir).expect("create project dir");
+        std::fs::write(project_dir.join("start_daemon.py"), "").expect("write project marker");
+        std::fs::write(
+            project_dir.join(".env"),
+            "AUTOFLUID_OCAR_SSH_PASSWORD=secret\n",
+        )
+        .expect("write env");
+
+        let previous_dir = std::env::current_dir().expect("current dir");
+        std::env::set_current_dir(&project_dir).expect("set cwd");
+
+        let mut config = SettingsConfig::default();
+        config.workstations = vec![crate::settings::WorkstationConfig {
+            id: "ocar".to_string(),
+            auth_method: "key".to_string(),
+            key_filename: "/home/xkz/.ssh/ocar_media".to_string(),
+            ..Default::default()
+        }];
+
+        apply_env_passwords(&mut config);
+        std::env::set_current_dir(previous_dir).expect("restore cwd");
+
+        assert_eq!(config.workstations[0].auth_method, "key");
+        assert_eq!(
+            config.workstations[0].key_filename,
+            "/home/xkz/.ssh/ocar_media"
+        );
 
         let _ = std::fs::remove_dir_all(project_dir);
     }

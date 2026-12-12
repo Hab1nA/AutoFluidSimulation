@@ -1158,6 +1158,17 @@ fn default_server_start_command() -> String {
     ])
     .or_else(|| config.as_ref().map(toml_ipc_port))
     .unwrap_or_else(|| "9527".to_string());
+    let remote_ipc_host = first_env_non_empty(&[
+        "AUTOFLUID_SERVER_DAEMON_IPC_HOST",
+        "AUTOFLUID_IPC_HOST",
+        "AUTOFLUID_SERVER_HOST",
+    ])
+    .unwrap_or_else(|| "127.0.0.1".to_string());
+    let remote_ipc_host = if matches!(remote_ipc_host.as_str(), "0.0.0.0" | "::") {
+        "127.0.0.1".to_string()
+    } else {
+        remote_ipc_host
+    };
     format!(
         "cd {project_dir} && mkdir -p logs/server/services/daemon-bootstrap && \
          if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files {service_unit} >/dev/null 2>&1; then \
@@ -1170,7 +1181,7 @@ fn default_server_start_command() -> String {
          fi; \
          ready_count=0; \
          for i in $(seq 1 60); do \
-             if .venv/bin/python -c \"import json,socket; s=socket.create_connection(('127.0.0.1', {remote_ipc_port}), 1); s.settimeout(2); s.sendall((json.dumps(dict(command='get_engine_status', params=dict(), request_id='daemon-start-probe'))+'\\n').encode()); data=s.recv(4096); s.close(); resp=json.loads(data.decode().strip()); raise SystemExit(0 if resp.get('status') == 'ok' else 1)\" >/dev/null 2>&1; then \
+             if .venv/bin/python -c \"import json,socket; s=socket.create_connection(('{remote_ipc_host}', {remote_ipc_port}), 1); s.settimeout(2); s.sendall((json.dumps(dict(command='get_engine_status', params=dict(), request_id='daemon-start-probe'))+'\\n').encode()); data=s.recv(4096); s.close(); resp=json.loads(data.decode().strip()); raise SystemExit(0 if resp.get('status') == 'ok' else 1)\" >/dev/null 2>&1; then \
                  ready_count=$((ready_count + 1)); \
                  if [ \"$ready_count\" -ge 3 ]; then \
                      echo \"AutoFluid daemon IPC ready (pid=$daemon_pid)\"; \
@@ -1262,9 +1273,16 @@ fn sync_server_config_file(project_dir: &str) -> Result<(), String> {
     })?;
     let command = ServerDaemonSshCommand::from_env(ServerDaemonAction::Start)?;
     let remote_project_dir = default_server_project_dir();
+    // 只让前端覆盖共享段；服务器专属的 IPC/本地路径/部署段保持原值。
     let remote_command = format!(
-        "tmp=$(mktemp {remote_project_dir}/.autofluid_config.toml.XXXXXX) && \
-         cat > \"$tmp\" && mv \"$tmp\" {remote_project_dir}/autofluid_config.toml"
+        "cd {remote_project_dir} && \
+         cat > autofluid_config.toml.new && \
+         .venv/bin/python -c \"import os,toml;\
+new=toml.load('autofluid_config.toml.new');\
+old=toml.load('autofluid_config.toml') if os.path.exists('autofluid_config.toml') else {{}};\
+[new.update({{k: old[k]}}) for k in ('ipc_config','local_paths','server','engine_config','operation_timeouts') if k in old];\
+open('autofluid_config.toml','w').write(toml.dumps(new))\" && \
+         rm -f autofluid_config.toml.new"
     );
 
     run_server_config_sync_command(
@@ -1274,7 +1292,7 @@ fn sync_server_config_file(project_dir: &str) -> Result<(), String> {
         &config_bytes,
     )?;
     log::info!(
-        "已同步本地配置到服务器: {} -> {}/autofluid_config.toml",
+        "已同步共享配置段到服务器: {} -> {}/autofluid_config.toml",
         local_config.display(),
         remote_project_dir
     );

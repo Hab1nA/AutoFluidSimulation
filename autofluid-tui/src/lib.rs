@@ -367,18 +367,15 @@ fn poll_worker_health_watchdog(
 ) {
     let managed_process_down = worker.has_exited_managed_process();
     let worker_offline = state.health_info.local_worker_online == Some(false);
-    let local_tunnel_down = matches!(
-        state.health_info.server_to_local_ssh.as_deref(),
-        Some("disconnected") | Some("error")
-    );
     let workstation_tunnel_down = matches!(
         state.health_info.server_to_workstation_ssh.as_deref(),
         Some("disconnected") | Some("error")
     );
-    if !(managed_process_down || worker_offline || local_tunnel_down || workstation_tunnel_down) {
+    if !(managed_process_down || worker_offline || workstation_tunnel_down) {
         return;
     }
-    let warning = "⚠️ Worker 或 SSH 隧道异常，请确认工作站状态；需要恢复时执行 worker restart";
+    let warning =
+        "⚠️ LocalWorker 或 ocar SSH 异常，请确认工作站状态；需要恢复时执行 worker restart";
     if !log_buffer
         .info_messages
         .iter()
@@ -2460,7 +2457,7 @@ mod tests {
         let warning_count = log_buffer
             .info_messages
             .iter()
-            .filter(|message| message.contains("Worker 或 SSH 隧道异常"))
+            .filter(|message| message.contains("LocalWorker 或 ocar SSH 异常"))
             .count();
         assert_eq!(warning_count, 1);
     }
@@ -3315,14 +3312,15 @@ mod tests {
         state.health_info.server_to_local_ssh = Some("disconnected".to_string());
 
         assert!(worker_health_is_visible(&state));
-        assert!(state.info_bar_text().contains("S→L:断"));
+        assert!(state.info_bar_text().contains("LocalWorker:OK"));
+        assert!(!state.info_bar_text().contains("S→L"));
 
         state.health_info.server_to_local_ssh = Some("ok".to_string());
 
         assert!(worker_health_is_visible(&state));
-        assert!(state.info_bar_text().contains("LW:OK"));
-        assert!(state.info_bar_text().contains("S→L:OK"));
-        assert!(state.info_bar_text().contains("S→W:OK"));
+        assert!(state.info_bar_text().contains("LocalWorker:OK"));
+        assert!(state.info_bar_text().contains("SSH:OK"));
+        assert!(!state.info_bar_text().contains("S→L"));
     }
 
     #[test]

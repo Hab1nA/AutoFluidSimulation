@@ -1051,14 +1051,14 @@ mod tests {
             80,
             &theme,
         );
-        let password_line = raw_lines[4].to_string();
+        let password_line = raw_lines[10].to_string();
 
         assert_eq!(password_line.matches("************").count(), 3);
         assert!(!password_line.contains("secret-a"));
         assert!(!password_line.contains("secret-b"));
         assert!(!password_line.contains("secret-c"));
 
-        state.set_focus(1, 3, Some(1));
+        state.set_focus(1, 9, Some(1));
         state.begin_edit_current_field();
         raw_lines.clear();
         field_positions.clear();
@@ -1072,7 +1072,7 @@ mod tests {
             80,
             &theme,
         );
-        let editing_password_line = raw_lines[4].to_string();
+        let editing_password_line = raw_lines[10].to_string();
 
         assert!(editing_password_line.contains("secret-b"));
         assert!(!editing_password_line.contains("secret-a"));

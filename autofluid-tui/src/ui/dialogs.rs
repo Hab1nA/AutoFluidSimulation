@@ -522,25 +522,13 @@ fn build_check_content_lines(
             let mut items = Vec::new();
             if let Some(online) = health.get("local_worker_online").and_then(|v| v.as_bool()) {
                 items.push(CheckItem {
-                    label: "LW注册状态".to_string(),
+                    label: "LocalWorker 在线".to_string(),
                     value: if online {
                         "在线".to_string()
                     } else {
                         "离线".to_string()
                     },
                     exists: Some(online),
-                });
-            }
-            if let Some(status) = health.get("server_to_local_ssh").and_then(|v| v.as_str()) {
-                let exists = match status {
-                    "ok" => Some(true),
-                    "disconnected" | "error" => Some(false),
-                    _ => None,
-                };
-                items.push(CheckItem {
-                    label: "S→L反向隧道".to_string(),
-                    value: status.to_string(),
-                    exists,
                 });
             }
             if let Some(status) = health
@@ -553,7 +541,7 @@ fn build_check_content_lines(
                     _ => None,
                 };
                 items.push(CheckItem {
-                    label: "S→W工作站SSH".to_string(),
+                    label: "Daemon→工作站 SSH".to_string(),
                     value: health_status_display(status),
                     exists,
                 });
@@ -562,6 +550,9 @@ fn build_check_content_lines(
                 .get("workstation_ssh_details")
                 .and_then(|v| v.as_object())
             {
+                let targets = health
+                    .get("workstation_ssh_targets")
+                    .and_then(|v| v.as_object());
                 let mut workstation_ids: Vec<&String> = details.keys().collect();
                 workstation_ids.sort();
                 for workstation_id in workstation_ids {
@@ -572,9 +563,33 @@ fn build_check_content_lines(
                             _ if status.starts_with("error:") => Some(false),
                             _ => None,
                         };
+                        let target_text = targets
+                            .and_then(|targets| targets.get(workstation_id))
+                            .and_then(|target| target.as_object())
+                            .map(|target| {
+                                let host =
+                                    target.get("host").and_then(|v| v.as_str()).unwrap_or("");
+                                let port =
+                                    target.get("port").and_then(|v| v.as_u64()).unwrap_or(22);
+                                let mode = target
+                                    .get("connectivity_mode")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if mode.is_empty() {
+                                    format!("{host}:{port}")
+                                } else {
+                                    format!("{host}:{port} ({mode})")
+                                }
+                            })
+                            .unwrap_or_default();
+                        let value = if target_text.is_empty() {
+                            health_status_display(status)
+                        } else {
+                            format!("{}  {}", health_status_display(status), target_text)
+                        };
                         items.push(CheckItem {
-                            label: format!("{workstation_id} SSH详情"),
-                            value: health_status_display(status),
+                            label: format!("工作站 {workstation_id}"),
+                            value,
                             exists,
                         });
                     }
@@ -1115,10 +1130,9 @@ mod tests {
         assert!(text.contains("Daemon"));
         assert!(text.contains("服务模式"));
         assert!(text.contains("LocalWorker"));
-        assert!(text.contains("LW注册状态"));
+        assert!(text.contains("LocalWorker 在线"));
         assert!(text.contains("在线"));
-        assert!(text.contains("S→L反向隧道"));
-        assert!(text.contains("ok"));
+        assert!(!text.contains("S→L"));
         assert!(text.contains("主动自检"));
         assert!(text.contains("主动自检超时"));
         assert!(text.contains("✅"));
@@ -1237,8 +1251,8 @@ mod tests {
         assert!(text.contains("通过 7"));
         assert!(text.contains("失败 2"));
         assert!(text.contains("告警 1"));
-        assert!(text.contains("S→W工作站SSH"));
-        assert!(text.contains("WS-B SSH详情"));
+        assert!(text.contains("Daemon→工作站 SSH"));
+        assert!(text.contains("工作站 WS-B"));
         assert!(text.contains("timed out"));
         assert!(text.contains("配置告警"));
         assert!(text.contains("缺少 reachable_host"));
@@ -1264,6 +1278,13 @@ mod tests {
                 "workstation_ssh_details": {
                     "WS-A": "stale"
                 },
+                "workstation_ssh_targets": {
+                    "WS-A": {
+                        "host": "127.0.0.1",
+                        "port": 2222,
+                        "connectivity_mode": "tailscale"
+                    }
+                },
                 "workstation_ssh_checked_at": {
                     "WS-A": 1710000000.0
                 }
@@ -1272,15 +1293,23 @@ mod tests {
 
         let text = line_text(&build_check_content_lines(&data, 80, &theme));
 
-        assert!(text.contains("S→W工作站SSH"));
+        assert!(text.contains("Daemon→工作站 SSH"));
         assert!(text.contains("上次主动检查已过期"));
-        assert!(text.contains("WS-A SSH详情"));
+        assert!(text.contains("工作站 WS-A"));
+        assert!(text.contains("127.0.0.1:2222 (tailscale)"));
     }
 }
 
 fn health_status_display(status: &str) -> String {
     match status {
+        "ok" => "OK".to_string(),
+        "direct" => "直连".to_string(),
         "stale" => "上次主动检查已过期".to_string(),
+        "disconnected" => "断".to_string(),
+        "unknown" => "未检查".to_string(),
+        value if value.starts_with("error:") => {
+            format!("错误: {}", value.trim_start_matches("error:").trim())
+        }
         _ => status.to_string(),
     }
 }
