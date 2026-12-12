@@ -689,9 +689,29 @@ fn render_workstation_category_field_range(
                 } else {
                     truncate_for_display(&value, value_width.saturating_sub(1) as usize)
                 };
+                let field_key = format!("workstations[{ws_idx}].{}", cat.field_name(fi));
+                let has_error = ss.validation_errors.iter().any(|error| {
+                    error.field_name == field_key
+                        && matches!(error.severity, crate::settings::validation::Severity::Error)
+                });
+                let display_value = if has_error && value_width > 1 {
+                    format!(
+                        "⚠{}",
+                        truncate_for_display(
+                            &display_value,
+                            value_width.saturating_sub(2) as usize
+                        )
+                    )
+                } else {
+                    display_value
+                };
                 spans.push(Span::styled(
                     pad_label_by_display_width(&display_value, value_width),
-                    value_style,
+                    if has_error {
+                        Style::default().fg(theme.error).bg(row_bg)
+                    } else {
+                        value_style
+                    },
                 ));
             }
         }
