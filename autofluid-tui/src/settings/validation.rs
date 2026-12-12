@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::{SettingsConfig, WorkstationConfig};
@@ -79,8 +80,17 @@ fn validate_local_paths(config: &SettingsConfig, errors: &mut Vec<ValidationErro
 
 fn validate_remote_connection(config: &SettingsConfig, errors: &mut Vec<ValidationError>) {
     if !config.workstations.is_empty() {
+        let mut seen_ids = HashSet::new();
         for (idx, workstation) in config.workstations.iter().enumerate() {
             validate_workstation_connection(idx, workstation, errors);
+            let token = crate::utils::workstation_env_token(&workstation.id);
+            if !token.is_empty() && !seen_ids.insert(token) {
+                errors.push(ValidationError {
+                    field_name: format!("workstations[{idx}].id"),
+                    message: "工作站ID重复（按环境变量键归一化后相同）".to_string(),
+                    severity: Severity::Error,
+                });
+            }
         }
         return;
     }
@@ -613,6 +623,26 @@ mod tests {
                 .any(|e| e.field_name == "remote_config.host"
                     && matches!(e.severity, Severity::Error))
         );
+    }
+
+    #[test]
+    fn duplicate_workstation_ids_are_rejected() {
+        let mut config = SettingsConfig::default();
+        let workstation = WorkstationConfig {
+            id: "ocar".to_string(),
+            host: "100.116.62.77".to_string(),
+            port: 22,
+            username: "bh".to_string(),
+            ..WorkstationConfig::default()
+        };
+        config.workstations = vec![workstation.clone(), workstation];
+
+        let errors = validate_config(&config);
+
+        assert!(errors
+            .iter()
+            .any(|error| error.field_name == "workstations[1].id"
+                && matches!(error.severity, Severity::Error)));
     }
 
     #[test]

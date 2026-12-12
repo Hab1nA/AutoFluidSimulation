@@ -40,6 +40,51 @@ fn strip_password_keys(value: &mut toml::Value) {
     }
 }
 
+const WORKSTATION_MODELED_KEYS: &[&str] = &[
+    "id",
+    "host",
+    "port",
+    "username",
+    "auth_method",
+    "key_filename",
+    "password",
+    "reachable_host",
+    "reachable_port",
+    "connectivity_mode",
+    "working_dir",
+    "scripts_dir",
+    "ref_files_dir",
+    "scdoc_dir",
+    "msh_dir",
+    "result_dir",
+    "animation_dir",
+    "flag_dir",
+    "conda_env",
+    "conda_exe",
+    "fluent_path",
+    "mpi_bin_dir",
+    "postprocess_output_dir",
+    "postprocess_animation_dir",
+    "postprocess_metrics_dir",
+    "notes",
+];
+
+fn strip_modeled_workstation_keys(value: &mut toml::Value) {
+    let Some(table) = value.as_table_mut() else {
+        return;
+    };
+    let Some(workstations) = table.get_mut("workstations").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for item in workstations {
+        if let Some(workstation) = item.as_table_mut() {
+            for key in WORKSTATION_MODELED_KEYS {
+                workstation.remove(*key);
+            }
+        }
+    }
+}
+
 fn merge_preserving_unknown(old: &mut toml::Value, new: toml::Value) {
     match (old, new) {
         (toml::Value::Table(old_table), toml::Value::Table(new_table)) => {
@@ -67,19 +112,26 @@ fn merge_preserving_unknown(old: &mut toml::Value, new: toml::Value) {
     }
 }
 
-pub fn save_config(config: &SettingsConfig) -> Result<(), String> {
-    let path = config_file_path();
+fn merge_config_toml(existing: Option<&str>, config: &SettingsConfig) -> Result<String, String> {
     let mut value = toml::Value::try_from(config).map_err(|e| format!("序列化配置失败: {}", e))?;
-    if let Ok(existing) = fs::read_to_string(&path) {
+    if let Some(existing) = existing {
         if let Ok(mut old_value) = existing.parse::<toml::Value>() {
             // 密码只存 .env，不能在 TOML 里被“未知字段保留”重新带回来。
             strip_password_keys(&mut old_value);
+            // 已建模的工作站字段以新值为准，清空的字段不能从旧文件回填。
+            strip_modeled_workstation_keys(&mut old_value);
             // 保留 Python 支持但 Rust 结构体未建模的字段/旧段。
             merge_preserving_unknown(&mut old_value, value);
             value = old_value;
         }
     }
-    let toml_str = toml::to_string_pretty(&value).map_err(|e| format!("序列化配置失败: {}", e))?;
+    toml::to_string_pretty(&value).map_err(|e| format!("序列化配置失败: {}", e))
+}
+
+pub fn save_config(config: &SettingsConfig) -> Result<(), String> {
+    let path = config_file_path();
+    let existing = fs::read_to_string(&path).ok();
+    let toml_str = merge_config_toml(existing.as_deref(), config)?;
 
     let tmp_path = path.with_extension("toml.tmp");
     let mut file =
@@ -153,6 +205,10 @@ fn legacy_workstation_password_env_key(workstation: &WorkstationConfig) -> Strin
 
 pub fn apply_env_passwords(config: &mut SettingsConfig) {
     let env_values = read_env_values();
+    apply_env_password_values(config, &env_values);
+}
+
+fn apply_env_password_values(config: &mut SettingsConfig, env_values: &HashMap<String, String>) {
     if let Some(password) = env_values.get("AUTOFLUID_SSH_PASSWORD") {
         config.remote_config.password = password.clone();
     }
@@ -303,13 +359,7 @@ scdoc_dir = ''
 
     #[test]
     fn save_config_preserves_unmodelled_toml_keys() {
-        let _guard = cwd_lock().lock().expect("lock cwd");
-        let project_dir = unique_temp_project_dir();
-        std::fs::create_dir_all(&project_dir).expect("create project dir");
-        std::fs::write(project_dir.join("start_daemon.py"), "").expect("write project marker");
-        std::fs::write(
-            project_dir.join("autofluid_config.toml"),
-            r#"[local_paths]
+        let existing = r#"[local_paths]
 sw_exe = 'C:\sw.exe'
 sw_model = 'C:\model.SLDPRT'
 excel = 'C:\model.xlsx'
@@ -324,24 +374,66 @@ custom_legacy = 7
 [solver]
 solver_timeout = 10
 solver_startup_timeout = 99
-"#,
-        )
-        .expect("write config");
-
-        let previous_dir = std::env::current_dir().expect("current dir");
-        std::env::set_current_dir(&project_dir).expect("set cwd");
-        let config = load_config().expect("load config");
-        save_config(&config).expect("save config");
-        std::env::set_current_dir(previous_dir).expect("restore cwd");
-
-        let contents =
-            std::fs::read_to_string(project_dir.join("autofluid_config.toml")).expect("read toml");
+"#;
+        let config = SettingsConfig::default();
+        let contents = merge_config_toml(Some(existing), &config).expect("merge config");
         assert!(contents.contains("[engine_config]"));
         assert!(contents.contains("custom_legacy = 7"));
         assert!(contents.contains("solver_startup_timeout = 99"));
         assert!(contents.contains("sc_script ="));
+    }
 
-        let _ = std::fs::remove_dir_all(project_dir);
+    #[test]
+    fn save_config_clears_optional_workstation_fields() {
+        let existing = r#"[[workstations]]
+id = "ocar"
+host = "100.116.62.77"
+port = 22
+username = "bh"
+auth_method = "key"
+reachable_host = "127.0.0.1"
+reachable_port = 2222
+connectivity_mode = "tailscale"
+working_dir = 'D:\work'
+scripts_dir = 'D:\scripts'
+ref_files_dir = 'D:\refs'
+scdoc_dir = 'D:\scdoc'
+msh_dir = 'D:\msh'
+result_dir = 'D:\case'
+flag_dir = 'D:\flags'
+conda_env = "pyfluent"
+conda_exe = 'C:\conda.exe'
+mpi_bin_dir = 'C:\mpi'
+notes = "old note"
+custom_unknown = "keep-me"
+"#;
+        let mut config = SettingsConfig::default();
+        config.workstations = vec![WorkstationConfig {
+            id: "ocar".to_string(),
+            host: "100.116.62.77".to_string(),
+            port: 22,
+            username: "bh".to_string(),
+            auth_method: "key".to_string(),
+            working_dir: r"D:\work".to_string(),
+            scripts_dir: r"D:\scripts".to_string(),
+            ref_files_dir: r"D:\refs".to_string(),
+            scdoc_dir: r"D:\scdoc".to_string(),
+            msh_dir: r"D:\msh".to_string(),
+            result_dir: r"D:\case".to_string(),
+            flag_dir: r"D:\flags".to_string(),
+            conda_env: "pyfluent".to_string(),
+            conda_exe: r"C:\conda.exe".to_string(),
+            mpi_bin_dir: r"C:\mpi".to_string(),
+            ..Default::default()
+        }];
+
+        let contents = merge_config_toml(Some(existing), &config).expect("merge config");
+
+        assert!(!contents.contains("reachable_host"));
+        assert!(!contents.contains("reachable_port"));
+        assert!(!contents.contains("connectivity_mode"));
+        assert!(!contents.contains("old note"));
+        assert!(contents.contains("custom_unknown = \"keep-me\""));
     }
 
     #[test]
@@ -506,19 +598,11 @@ solver_startup_timeout = 99
 
     #[test]
     fn apply_env_passwords_preserves_key_auth_method() {
-        let _guard = cwd_lock().lock().expect("lock cwd");
-        let project_dir = unique_temp_project_dir();
-        std::fs::create_dir_all(&project_dir).expect("create project dir");
-        std::fs::write(project_dir.join("start_daemon.py"), "").expect("write project marker");
-        std::fs::write(
-            project_dir.join(".env"),
-            "AUTOFLUID_OCAR_SSH_PASSWORD=secret\n",
-        )
-        .expect("write env");
-
-        let previous_dir = std::env::current_dir().expect("current dir");
-        std::env::set_current_dir(&project_dir).expect("set cwd");
-
+        let mut env_values = HashMap::new();
+        env_values.insert(
+            "AUTOFLUID_OCAR_SSH_PASSWORD".to_string(),
+            "secret".to_string(),
+        );
         let mut config = SettingsConfig::default();
         config.workstations = vec![crate::settings::WorkstationConfig {
             id: "ocar".to_string(),
@@ -527,16 +611,13 @@ solver_startup_timeout = 99
             ..Default::default()
         }];
 
-        apply_env_passwords(&mut config);
-        std::env::set_current_dir(previous_dir).expect("restore cwd");
+        apply_env_password_values(&mut config, &env_values);
 
         assert_eq!(config.workstations[0].auth_method, "key");
         assert_eq!(
             config.workstations[0].key_filename,
             "/home/xkz/.ssh/ocar_media"
         );
-
-        let _ = std::fs::remove_dir_all(project_dir);
     }
 
     #[test]

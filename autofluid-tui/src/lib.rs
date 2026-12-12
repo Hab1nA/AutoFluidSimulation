@@ -375,7 +375,7 @@ fn poll_worker_health_watchdog(
         return;
     }
     let warning =
-        "⚠️ LocalWorker 或 ocar SSH 异常，请确认工作站状态；需要恢复时执行 worker restart";
+        "⚠️ LocalWorker 或工作站 SSH 异常，请确认工作站状态；需要恢复时执行 worker restart";
     if !log_buffer
         .info_messages
         .iter()
@@ -2457,7 +2457,7 @@ mod tests {
         let warning_count = log_buffer
             .info_messages
             .iter()
-            .filter(|message| message.contains("LocalWorker 或 ocar SSH 异常"))
+            .filter(|message| message.contains("LocalWorker 或工作站 SSH 异常"))
             .count();
         assert_eq!(warning_count, 1);
     }

@@ -778,6 +778,7 @@ pub struct SettingsState {
     pub focus: SettingsFocus,
     pub scroll: u16,
     pub workstation_column_offset: usize,
+    pub last_workstation_index: Option<usize>,
     pub dirty: bool,
     pub validation_errors: Vec<ValidationError>,
     /// 通用文本编辑缓冲区（光标、选区、剪贴板）。
@@ -814,6 +815,7 @@ impl SettingsState {
             focus: SettingsFocus::default(),
             scroll: 0,
             workstation_column_offset: 0,
+            last_workstation_index: None,
             dirty: false,
             validation_errors: Vec::new(),
             buffer: TextBuffer::new(),
@@ -838,6 +840,7 @@ impl SettingsState {
             focus: SettingsFocus::default(),
             scroll: 0,
             workstation_column_offset: 0,
+            last_workstation_index: None,
             dirty: false,
             validation_errors: Vec::new(),
             buffer: TextBuffer::new(),
@@ -896,9 +899,18 @@ impl SettingsState {
         let field_index = self.focus.field_index;
         if !category_field_is_workstation_scoped(category, field_index) {
             self.focus.workstation_index = None;
-        } else if self.focus.workstation_index.is_none() {
-            let default = self.workstation_scoped_default(category, field_index);
+            return;
+        }
+        if self.focus.workstation_index.is_none() {
+            let remembered = self
+                .last_workstation_index
+                .filter(|index| *index < self.config.workstations.len());
+            let default =
+                remembered.or_else(|| self.workstation_scoped_default(category, field_index));
             self.focus.workstation_index = default;
+        }
+        if let Some(index) = self.focus.workstation_index {
+            self.last_workstation_index = Some(index);
         }
     }
 
@@ -1858,6 +1870,32 @@ fluent_path = 'D:\ANSYS Inc\v241\fluent\ntbin\win64\fluent.exe'
 
         assert_eq!(state.config.workstations[0].host, "10.0.0.1");
         assert_eq!(state.config.remote_config.host, "legacy-host");
+    }
+
+    #[test]
+    fn postprocess_scope_remembers_last_workstation_column() {
+        let mut state = SettingsState::default_for_tests();
+        state.config.workstations = vec![
+            WorkstationConfig {
+                id: "WS-A".to_string(),
+                ..Default::default()
+            },
+            WorkstationConfig {
+                id: "WS-B".to_string(),
+                ..Default::default()
+            },
+            WorkstationConfig {
+                id: "WS-C".to_string(),
+                ..Default::default()
+            },
+        ];
+        state.set_focus(8, 1, Some(2));
+
+        state.move_focus_up(); // PostProcess field 0 (not scoped)
+        assert_eq!(state.focus.workstation_index, None);
+        state.move_focus_down(); // back to field 1
+
+        assert_eq!(state.focus.workstation_index, Some(2));
     }
 
     #[test]

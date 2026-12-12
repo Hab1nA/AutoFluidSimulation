@@ -1281,7 +1281,9 @@ fn sync_server_config_file(project_dir: &str) -> Result<(), String> {
 new=toml.load('autofluid_config.toml.new');\
 old=toml.load('autofluid_config.toml') if os.path.exists('autofluid_config.toml') else {{}};\
 [new.update({{k: old[k]}}) for k in ('ipc_config','local_paths','server','engine_config','operation_timeouts') if k in old];\
-open('autofluid_config.toml','w').write(toml.dumps(new))\" && \
+payload=toml.dumps(new);\
+open('autofluid_config.toml.tmp','w').write(payload);\
+os.replace('autofluid_config.toml.tmp','autofluid_config.toml')\" && \
          rm -f autofluid_config.toml.new"
     );
 

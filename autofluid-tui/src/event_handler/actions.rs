@@ -142,12 +142,13 @@ pub fn save_settings(
                 log_buffer.push_info("✅ 设置已保存到 autofluid_config.toml".to_string());
             }
             Err(errors) => {
-                log_buffer.push_info(format!(
-                    "❌ 设置保存失败，请修正错误后重试 ({} 项)",
-                    errors.len()
-                ));
+                let message = ss
+                    .load_error
+                    .clone()
+                    .unwrap_or_else(|| "保存失败，请修正错误后重试".to_string());
+                log_buffer.push_info(format!("❌ {message} ({} 项)", errors.len()));
                 ss.validation_errors = errors;
-                ss.save_error = Some("保存失败，请修正错误后重试".to_string());
+                ss.save_error = Some(message);
                 state.needs_redraw = true;
             }
         }
