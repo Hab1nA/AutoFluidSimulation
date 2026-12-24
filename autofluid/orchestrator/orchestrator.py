@@ -65,6 +65,7 @@ class Orchestrator:
         self.config_dir = config_base_dir(self.config_path)
         self._clock = clock
         self._senders: dict[str, SendFn] = {}
+        self._worker_checks: dict[str, list[dict[str, Any]]] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._definition_cache: dict[str, PipelineDefinition] = {}
@@ -670,6 +671,27 @@ class Orchestrator:
                         "chunk": str(message.get("chunk") or ""),
                     },
                 )
+            return {"type": "ack"}
+        if msg_type == "checks":
+            raw_checks = message.get("checks")
+            checks: list[dict[str, Any]] = []
+            if isinstance(raw_checks, list):
+                for item in raw_checks:
+                    if not isinstance(item, dict):
+                        continue
+                    checks.append(
+                        {
+                            "name": str(item.get("name") or ""),
+                            "ok": bool(item.get("ok")),
+                            "detail": str(item.get("detail") or ""),
+                        }
+                    )
+            self._worker_checks[worker_id] = checks
+            self.emit_event(
+                "worker.checks",
+                worker_id=worker_id,
+                payload={"checks": checks},
+            )
             return {"type": "ack"}
         if msg_type == "result":
             self._handle_result(worker_id, message, now=now)
@@ -1390,6 +1412,18 @@ class Orchestrator:
             bool(connected),
             f"online={connected} configured={[w['worker_id'] for w in workers]}",
         )
+        for worker in workers:
+            worker_id = str(worker["worker_id"])
+            reported = self._worker_checks.get(worker_id)
+            if not reported:
+                add(f"worker.{worker_id}.checks", True, "尚未上报本机检查")
+                continue
+            for item in reported:
+                add(
+                    f"worker.{worker_id}.{item.get('name', '?')}",
+                    bool(item.get("ok")),
+                    str(item.get("detail") or ""),
+                )
         data_dir = self.config.daemon.data_dir
         add("data_dir", bool(data_dir), data_dir)
         return {"ok": all(check["ok"] for check in checks), "checks": checks}

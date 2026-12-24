@@ -277,3 +277,38 @@ def test_cli_local_config_commands(tmp_path, capsys) -> None:
     assert cli_main(
         ["config", "set", "daemon.lease_ttl_seconds", "not-a-number", "--config", str(path)]
     ) != 0
+
+
+def test_agent_local_checks_report_paths_version_and_session(tmp_path, monkeypatch) -> None:
+    from autofluid.agent.agent import build_local_checks
+
+    existing = tmp_path / "tool.exe"
+    existing.write_text("", encoding="utf-8")
+    missing = tmp_path / "missing.exe"
+    checks = build_local_checks(
+        {
+            "sw_exe": str(existing),
+            "sc_exe": str(missing),
+            "fluent_path": str(existing),
+        },
+        version="4.0.0",
+    )
+    by_name = {check["name"]: check for check in checks}
+    assert by_name["agent_version"] == {
+        "name": "agent_version",
+        "ok": True,
+        "detail": "4.0.0",
+    }
+    assert by_name["path.sw_exe"]["ok"] is True
+    assert by_name["path.sc_exe"]["ok"] is False
+    assert "interactive_session" in by_name
+
+    monkeypatch.setenv("SESSIONNAME", "Console")
+    checks2 = build_local_checks({"sw_exe": str(existing)})
+    by_name2 = {check["name"]: check for check in checks2}
+    assert by_name2["interactive_session"]["ok"] is True
+
+    monkeypatch.setenv("SESSIONNAME", "Services")
+    checks3 = build_local_checks({"sw_exe": str(existing)})
+    by_name3 = {check["name"]: check for check in checks3}
+    assert by_name3["interactive_session"]["ok"] is False

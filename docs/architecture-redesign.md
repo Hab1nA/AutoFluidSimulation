@@ -442,6 +442,7 @@ timeout_seconds = 14400
 | agent → daemon | `register` | agent_id, hostname, version, capabilities, token, active_jobs |
 | daemon → agent | `register_ack` | worker{id, paths, params, max_jobs, resources, capabilities}, heartbeat_interval_seconds, lease_ttl_seconds |
 | agent → daemon | `heartbeat` | active_jobs[] |
+| agent → daemon | `checks` | 本机工具路径/版本/交互会话检查，供 `doctor` 汇总 |
 | daemon → agent | `assign` | job_id, attempt_no, generation, run_id, config_key, config_params, stage{name,executor,params,blob_outputs}, inputs[{kind,source,sha256,target,name}], expected_outputs{kind:path}, output_templates{kind:template}, blob_outputs[], timeout_seconds |
 | agent → daemon | `started` | job_id, attempt_no, generation |
 | agent → daemon | `progress` | job_id, attempt_no, generation, fraction, text（≤1Hz） |
@@ -586,7 +587,7 @@ metrics_dir = "D:/xkz_1020/metrics"
 
 `job.state_changed`、`job.started`、`job.progress`、`job.log`、`job.retry_scheduled`、
 `job.result_rejected`、`job.migrated`、`worker.connected`、`worker.disconnected`、
-`pipeline.state_changed`、`run.completed`、`config.reloaded`。
+`worker.checks`、`pipeline.state_changed`、`run.completed`、`config.reloaded`。
 日志走独立 SSE 流或节流推送，不再塞进状态轮询响应。
 
 ### 7.4 TUI 瘦身
@@ -842,6 +843,12 @@ metrics_dir = "D:/xkz_1020/metrics"
   `autofluid_agent.toml.example`、`autofluid_config.toml`（新 schema，postprocess 指标走 blob）。
 - **配置迁移命令**：`python -m autofluid config migrate-legacy old.toml [--output new.toml] [--dry-run]`
   实现 §6.3 的一次性旧 TOML → 新 schema 映射并报告未映射项。
+- **worker 本机自检**：agent 在 `register_ack`/`config_update` 后上报 `checks`（工具/目录路径存在性、
+  agent 版本、spica 交互式桌面会话检测），daemon `doctor` 汇总为 `worker.<id>.<check>`。
+- **验证结果**：自动化门禁全部通过（ruff、mypy、pytest 330 项、Cargo fmt/check/clippy/test 20 项、C# Bridge 编译）；
+  另用真实旧配置（`git show 17ab74c:autofluid_config.toml`）完成 `config migrate-legacy --dry-run` 并通过
+  `config validate`，用真实旧状态库 `data/pipeline_state_46c2bc24.db`（121 构型 / 605 新任务）与
+  `pipeline_state_0a6bf557.db` 完成 `migrate-legacy --dry-run`。
 - **领域约束说明**：Fluent 脚本仍要求整数构型编号与 `model_gen4_*` 文件名约定；
   SolidWorks 构型键必须与模型配置名一致；核心调度/参数表/schema 不限制列数与键类型，
   适配器对不兼容的键给出明确失败原因。

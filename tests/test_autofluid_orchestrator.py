@@ -793,3 +793,27 @@ def test_restart_recovery_does_not_accept_stale_results(tmp_path) -> None:
     assert store2.get_job(first["job_id"])["status"] == "succeeded"
     _ = store
     _ = json
+
+
+def test_worker_checks_reported_to_doctor(tmp_path) -> None:
+    config = make_config(tmp_path, table_rows=[("1", 1.0, 2.0)])
+    orch, _store, _blobs = make_orchestrator(tmp_path, config=config)
+    register(orch, "w1")
+    reply = orch.handle_agent_message(
+        "w1",
+        {
+            "type": "checks",
+            "checks": [
+                {"name": "path.sw_exe", "ok": False, "detail": "missing.exe"},
+                {"name": "agent_version", "ok": True, "detail": "4.0.0"},
+            ],
+        },
+    )
+    assert reply["type"] == "ack"
+    doctor = orch.doctor()
+    assert doctor["ok"] is False
+    checks = {check["name"]: check for check in doctor["checks"]}
+    assert checks["worker.w1.path.sw_exe"]["ok"] is False
+    assert checks["worker.w1.agent_version"]["ok"] is True
+    events = orch.store.get_events(types=("worker.checks",))
+    assert events and len(events[0]["payload"]["checks"]) == 2

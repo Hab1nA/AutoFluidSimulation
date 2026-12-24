@@ -80,6 +80,62 @@ def load_agent_bootstrap(path: str | None = None) -> AgentBootstrap:
     )
 
 
+_CHECK_PATH_KEYS = (
+    "sw_exe",
+    "sw_model",
+    "excel",
+    "step_dir",
+    "sc_exe",
+    "sc_script",
+    "sc_bridge",
+    "scdoc_dir",
+    "working_dir",
+    "scripts_dir",
+    "ref_files_dir",
+    "msh_dir",
+    "result_dir",
+    "flag_dir",
+    "conda_exe",
+    "fluent_path",
+    "mpi_bin_dir",
+    "postprocess_output_dir",
+    "postprocess_animation_dir",
+    "postprocess_metrics_dir",
+    "data_dir",
+    "log_dir",
+)
+
+
+def build_local_checks(
+    worker_paths: dict[str, str], *, version: str = __version__
+) -> list[dict[str, Any]]:
+    """Collect local tool/path checks reported to the daemon for `doctor`."""
+    checks: list[dict[str, Any]] = [
+        {"name": "agent_version", "ok": bool(version), "detail": version}
+    ]
+    for key in _CHECK_PATH_KEYS:
+        value = worker_paths.get(key)
+        if not value:
+            continue
+        checks.append(
+            {
+                "name": f"path.{key}",
+                "ok": os.path.exists(value),
+                "detail": str(value),
+            }
+        )
+    if any(key in worker_paths for key in ("sw_exe", "sc_exe", "sc_bridge")):
+        session = os.environ.get("SESSIONNAME", "")
+        checks.append(
+            {
+                "name": "interactive_session",
+                "ok": session not in ("", "Services"),
+                "detail": session or "未检测到交互式桌面会话",
+            }
+        )
+    return checks
+
+
 def http_to_ws(daemon_url: str) -> str:
     """Convert the daemon HTTP base URL to the agent WebSocket URL."""
     base = daemon_url.rstrip("/")
@@ -260,6 +316,8 @@ class AgentClient:
         lease_ttl = message.get("lease_ttl_seconds")
         if isinstance(lease_ttl, (int, float)) and lease_ttl > 0:
             self._lease_ttl = float(lease_ttl)
+        checks = build_local_checks(self._worker_paths)
+        self._emit({"type": "checks", "checks": checks})
 
     async def _heartbeat_loop(self, websocket: Any) -> None:
         while True:
