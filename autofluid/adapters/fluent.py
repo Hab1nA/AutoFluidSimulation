@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import os
+import re
 import subprocess
 import threading
 from collections import deque
@@ -26,6 +27,43 @@ def _config_id(ctx: JobContext) -> int:
         raise ValueError(f"Fluent 领域脚本要求整数构型编号，当前 config_key={ctx.config_key!r}") from exc
 def _command(conda_exe: str, conda_env: str, script: str, config_id: int, *args: object) -> list[str]:
     return [conda_exe, "run", "--no-capture-output", "-n", conda_env, "python", "-u", script, str(config_id), *map(str, args)]
+def _job_workdir(base: str, ctx: JobContext, kind: str) -> str:
+    path = _join(base, f"{kind}_{ctx.config_key}_a{ctx.attempt_no}")
+    os.makedirs(path, exist_ok=True)
+    return path
+_PID_DEF_RE = re.compile(r"KILL_CMD%\s+(\d+)|winkill\.exe\"?\s+(\d+)", re.I)
+def _fluent_pids(directory: str) -> set[int]:
+    pids: set[int] = set()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return pids
+    for name in names:
+        lower = name.lower()
+        if lower.startswith("cleanup-fluent-") and lower.endswith(".bat"):
+            try:
+                text = open(os.path.join(directory, name), encoding="utf-8", errors="ignore").read()
+            except OSError:
+                continue
+            for a, b in _PID_DEF_RE.findall(text):
+                digit = a or b
+                if digit.isdigit():
+                    pids.add(int(digit))
+        elif lower.startswith("fluent-") and lower.endswith(".trn"):
+            tail = name.rsplit("-", 1)[-1].split(".", 1)[0]
+            if tail.isdigit():
+                pids.add(int(tail))
+    return pids
+def _kill_fluent_processes(directory: str) -> None:
+    if os.name != "nt" or not directory or not os.path.isdir(directory):
+        return
+    for pid in _fluent_pids(directory):
+        if pid == os.getpid():
+            continue
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+        except Exception:
+            pass
 def _progress_monitor(ctx: JobContext, progress_file: str, stop_event: threading.Event) -> None:
     last: tuple[object, str] | None = None
     while not stop_event.wait(5.0):
@@ -58,6 +96,7 @@ class _FluentBase:
         except OSError as exc:
             return ExecutorOutcome(False, 127, f"启动进程失败: {exc}")
         ctx.track_process(process)
+        ctx.add_kill_hook(lambda: _kill_fluent_processes(cwd))
         stop_monitor = threading.Event()
         monitor: threading.Thread | None = None
         if progress_file:
@@ -77,6 +116,7 @@ class _FluentBase:
             if monitor is not None:
                 monitor.join(timeout=2)
             ctx.untrack_process(process)
+            _kill_fluent_processes(cwd)
         if ctx.cancel_event.is_set():
             return ExecutorOutcome(False, cancelled=True, error="已取消")
         if returncode == 0:
@@ -92,6 +132,7 @@ class FluentMeshingExecutor(_FluentBase):
         except ValueError as exc:
             return ExecutorOutcome(False, 2, str(exc))
         options = merged_params(ctx.worker_params, ctx.stage_params)
+        working_dir = _job_workdir(working_dir, ctx, "meshing")
         scdoc_name = ""
         for item in ctx.inputs:
             if item.get("kind") == "scdoc":
@@ -117,7 +158,9 @@ class FluentSolverExecutor(_FluentBase):
         except ValueError as exc:
             return ExecutorOutcome(False, 2, str(exc))
         options = merged_params(ctx.worker_params, ctx.stage_params)
-        flag_dir = str(ctx.paths.get("flag_dir") or _join(working_dir, ".autofluid"))
+        base_work = working_dir
+        working_dir = _job_workdir(base_work, ctx, "solver")
+        flag_dir = str(ctx.paths.get("flag_dir") or _join(base_work, ".autofluid"))
         os.makedirs(flag_dir, exist_ok=True)
         working_dir_t = str(options.get("working_dir_t") or _join(working_dir, "animation-t"))
         working_dir_v = str(options.get("working_dir_v") or _join(working_dir, "animation-v"))
@@ -147,7 +190,9 @@ class FluentPostprocessExecutor(_FluentBase):
         except ValueError as exc:
             return ExecutorOutcome(False, 2, str(exc))
         options = merged_params(ctx.worker_params, ctx.stage_params)
-        flag_dir = str(ctx.paths.get("flag_dir") or _join(working_dir, ".autofluid"))
+        base_work = working_dir
+        working_dir = _job_workdir(base_work, ctx, "postprocess")
+        flag_dir = str(ctx.paths.get("flag_dir") or _join(base_work, ".autofluid"))
         os.makedirs(flag_dir, exist_ok=True)
         working_dir_t = str(options.get("working_dir_t") or _join(working_dir, "animation-t"))
         working_dir_v = str(options.get("working_dir_v") or _join(working_dir, "animation-v"))

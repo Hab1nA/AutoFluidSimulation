@@ -94,7 +94,7 @@ def test_fluent_command_builders(monkeypatch, tmp_path):
     assert meshing.run(ctx).success
     joined = " ".join(str(part) for part in captured["command"])
     assert "batch_meshing_gen4.py" in joined and "--scdoc-name model_gen4_7.scdoc" in joined and "--processor-count 12" in joined
-    assert captured["command"][0] == "C:/ProgramData/anaconda3/Scripts/conda.exe" and captured["cwd"] == paths["working_dir"]
+    assert captured["command"][0] == "C:/ProgramData/anaconda3/Scripts/conda.exe" and Path(captured["cwd"]).parent == Path(paths["working_dir"]) and "meshing_7_a1" in captured["cwd"]
     solver = FluentSolverExecutor()
     captured = _fake_run(monkeypatch, solver)
     ctx.executor = "fluent_solver"
@@ -117,3 +117,14 @@ def test_fluent_config_errors(monkeypatch, tmp_path):
     assert "整数构型编号" in executor.run(make_ctx(tmp_path, config_key="not-an-int", paths=paths, inputs=[{"kind": "scdoc", "name": "a"}])).error
     assert "paths.conda_exe" in executor.run(make_ctx(tmp_path, paths={}, inputs=[{"kind": "scdoc", "name": "a"}])).error
     assert "scdoc" in executor.run(make_ctx(tmp_path, paths=paths, inputs=[])).error
+
+def test_fluent_cleanup_pid_discovery_and_kill_hook(tmp_path):
+    from autofluid.adapters import fluent as fluent_mod
+    (tmp_path / "cleanup-fluent-X-1.bat").write_text('if /i "%LOCALHOST%"=="X" (%KILL_CMD% 111)\n', encoding="utf-8")
+    (tmp_path / "fluent-20260101-010101-222.trn").write_text("", encoding="utf-8")
+    assert fluent_mod._fluent_pids(str(tmp_path)) == {111, 222}
+    ctx = make_ctx(tmp_path)
+    called: list[int] = []
+    ctx.add_kill_hook(lambda: called.append(1))
+    ctx.kill_processes()
+    assert called == [1]

@@ -39,7 +39,11 @@ class JobContext:
     log: Callable[[str, str], None] = _noop_log
     progress: Callable[[float | None, str], None] = _noop_progress
     _processes: list[Any] = field(default_factory=list, repr=False)
+    _kill_hooks: list[Callable[[], None]] = field(default_factory=list, repr=False)
     _process_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    def add_kill_hook(self, hook: Callable[[], None]) -> None:
+        with self._process_lock:
+            self._kill_hooks.append(hook)
     def track_process(self, process: Any) -> None:
         with self._process_lock:
             self._processes.append(process)
@@ -52,8 +56,12 @@ class JobContext:
     def kill_processes(self) -> None:
         with self._process_lock:
             processes = list(self._processes)
+            hooks = list(self._kill_hooks)
         for process in processes:
             kill_process_tree(process)
+        for hook in hooks:
+            with suppress(Exception):
+                hook()
 class Executor(Protocol):
     name: str
     def run(self, ctx: JobContext) -> ExecutorOutcome: ...
