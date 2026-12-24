@@ -660,8 +660,8 @@ class SCProcessPool:
         # per-run 结果文件（仅用于接收错误信号）
         run_id = uuid.uuid4().hex[:12]
         cmd_file = os.path.join(self._persistent_cmd_dir, f"sc_cmd_{slot.slot_id}.json")
-        result_file = os.path.join(self._persistent_cmd_dir,
-                                   f"sc_result_{slot.slot_id}_{run_id}.json")
+        result_base = os.path.join(self._persistent_cmd_dir, f"sc_result_{slot.slot_id}_{run_id}")
+        result_file = result_base + ".json"
 
         cmd_data = {
             "command": "process",
@@ -740,15 +740,17 @@ class SCProcessPool:
                 self._cleanup_run_files(slot.slot_id, run_id)
                 return self._fail(reason)
 
-            # ---- 错误提前信号：脚本写入 success=false 的结果文件 ----
-            if os.path.exists(result_file):
+            # ---- 错误提前信号：脚本写入 success=false 的结果文件（兼容有无 .json 后缀） ----
+            for result_path in (result_file, result_base):
+                if not os.path.exists(result_path):
+                    continue
                 try:
-                    with open(result_file, "r") as f:
+                    with open(result_path, "r") as f:
                         result_data = json.load(f)
                     success = result_data.get("success", False)
                     message = result_data.get("message", "")
                     try:
-                        os.remove(result_file)
+                        os.remove(result_path)
                     except OSError:
                         pass
                     if not success:
@@ -760,9 +762,10 @@ class SCProcessPool:
                         return self._fail(reason)
                 except (ValueError, IOError, OSError):
                     try:
-                        os.remove(result_file)
+                        os.remove(result_path)
                     except OSError:
                         pass
+                break
 
             # ---- 主判定：SCDOC 文件检测（与 SW 步骤统一） ----
             if os.path.exists(scdoc_file):
@@ -829,7 +832,9 @@ class SCProcessPool:
     def _cleanup_run_files(self, slot_id: int, run_id: str) -> None:
         """清理单次运行的结果文件（不清理 ready 文件和槽位级命令文件）。"""
         for suffix in [f"sc_result_{slot_id}_{run_id}.json",
-                       f"sc_result_{slot_id}_{run_id}.json.tmp"]:
+                       f"sc_result_{slot_id}_{run_id}.json.tmp",
+                       f"sc_result_{slot_id}_{run_id}",
+                       f"sc_result_{slot_id}_{run_id}.tmp"]:
             path = os.path.join(self._persistent_cmd_dir, suffix)
             try:
                 if os.path.exists(path):
