@@ -1,20 +1,7 @@
 # AutoFluid 代码写作规范
 
 > 本文档总结了本项目的代码命名和风格约定，适用于所有 Python 和 Rust 代码的编写与审查。
-> 目标架构与迁移边界见 `docs/architecture-redesign.md`；本规范只约定写法，不重复设计。
-> 最后更新：2026-12-24
-
----
-
-## 目录
-
-1. [通用原则](#1-通用原则)
-2. [Python 命名规范](#2-python-命名规范)
-3. [Rust 命名规范](#3-rust-命名规范)
-4. [配置单源规范](#4-配置单源规范)
-5. [日志风格规范](#5-日志风格规范)
-6. [方法结构与职责](#6-方法与结构职责)
-7. [错误处理模式](#7-错误处理模式)
+> 最后更新：2026-12-24；目标架构与迁移边界见 `docs/architecture-redesign.md`，本规范只约定写法，不重复设计。
 
 ---
 
@@ -22,15 +9,8 @@
 
 ### 1.1 命名风格总览
 
-| 类别 | 风格 | 示例 |
-|------|------|------|
-| 类名 | `PascalCase` | `Orchestrator`, `SCProcessPool`, `WorkerAgent` |
-| 函数/方法 | `snake_case` | `execute_sw_step()`, `_connect_sw()`, `lease_job()` |
-| 常量 | `UPPER_SNAKE_CASE` | `JOB_RUNNING`, `MAX_ATTEMPTS`, `PIPELINE_CONFIG` |
-| 变量 | `descriptive_snake_case` | `config_key`, `stage_status`, `pending_jobs` |
-| 临时/循环变量 | 简短描述性 | `key` (config_key), `stage`, `fn` (filename) |
-| 私有方法前缀 | `_snake_case` | `_connect_sw()`, `_verify_artifacts()` |
-| 模块级常量 | `UPPER_SNAKE_CASE` | `DEFAULT_LEASE_TTL`, `PIPELINE_CONFIG` |
+- 类/结构体：`PascalCase`（`Orchestrator`, `SCProcessPool`, `WorkerAgent`）；函数/方法：`snake_case`（`execute_sw_step()`, `_connect_sw()`, `lease_job()`）；常量：`UPPER_SNAKE_CASE`（`JOB_RUNNING`, `MAX_ATTEMPTS`, `PIPELINE_CONFIG`）。
+- 变量：`descriptive_snake_case`（`config_key`, `stage_status`, `pending_jobs`）；临时/循环变量可简短（`key`, `stage`, `cn`, `s`, `fn`）；私有方法 `_snake_case`（`_connect_sw()`, `_verify_artifacts()`）；模块级常量 `UPPER_SNAKE_CASE`（`DEFAULT_LEASE_TTL`）。
 
 ### 1.2 基本原则
 
@@ -84,10 +64,7 @@ _build_command()            # 构建启动命令
 
 ### 2.3 控制面命名
 
-调度器、队列、worker 相关代码统一使用目标架构词汇：`job`（一次步骤执行）、
-`attempt`（一次重试尝试）、`lease`（执行租约）、`stage`（流水线阶段）、
-`run`（一次批次）、`artifact`（产物清单条目）。不要再新增 `*_monitor_loop`、
-`pause_aware_sleep` 这类以轮询线程为中心的命名。
+调度器、队列、worker 代码统一使用目标架构词汇：`job`（一次步骤执行）、`attempt`（一次重试尝试）、`lease`（执行租约）、`stage`（流水线阶段）、`run`（一次批次）、`artifact`（产物清单条目）、`generation`（重置代际）；不要新增 `*_monitor_loop`、`pause_aware_sleep` 等轮询线程命名。
 
 ### 2.4 变量命名规则
 
@@ -134,45 +111,22 @@ for s in ["sc", "transfer"]:     # s = step_name, 合理
 
 遵循 Rust 标准命名约定：
 
-```rust
-// 结构体 PascalCase
-pub struct JobRecord { ... }
-pub struct WorkerInfo { ... }
-pub struct ArtifactEntry { ... }
-
-// 字段 snake_case
-pub struct JobRecord {
-    pub job_id: String,
-    pub stage: String,
-    pub config_name: String,
-    pub attempt: u32,
-    pub status: JobStatus,
-    pub lease_expires_at: Option<u64>,
-}
-```
+结构体/枚举 `PascalCase`（`JobRecord`、`WorkerInfo`、`ArtifactEntry`）；字段 `snake_case`（`job_id`、`stage`、`config_name`、`attempt`、`status`、`lease_expires_at`）。
 
 ### 3.2 枚举与匹配
 
-Rust 侧只保留 UI 与 API 客户端需要的类型；不要把 Python 端的配置默认值、
-校验规则或状态迁移逻辑照着抄一份。能由 daemon 通过 API 下发的，Rust 不定义。
+Rust 侧只保留 UI 与 API 客户端需要的类型；不要把 Python 端配置默认值、校验规则或状态迁移逻辑抄一份，能由 daemon 通过 API 下发的 Rust 不定义。
 
 ### 3.3 API 字段命名
 
-- 使用 `snake_case`，以 daemon 的 OpenAPI/JSON 字段名为唯一来源
-- 单位标注在字段名或显示标签中明确标明：`solver_timeout_seconds` → `"求解超时(秒)"`
+- 使用 `snake_case`，以 daemon OpenAPI/JSON 字段名为唯一来源；单位标注在字段名或显示标签中：`solver_timeout_seconds` → `"求解超时(秒)"`。
 
 ---
 
 ## 4. 配置单源规范
 
-- **唯一事实来源**：`autofluid_config.toml`，且只由 daemon 侧的一个带类型的
-  schema（`pydantic-settings` / dataclass）解析和校验。
-- 环境变量只允许覆盖引导参数（监听地址、端口、auth token、数据目录、
-  agent 连接地址）。业务参数不得再读环境变量。
-- 新增配置字段时：只改 daemon schema + TOML 示例 + API 文档；不要同时在
-  Rust 侧复制默认值和校验规则。TUI 通过 API 读取 schema 与当前值。
-- 不允许再出现第二份 TOML 写入路径，也不允许前端整文件上传配置。
-- 兼容旧节名的迁移逻辑只允许存在于一次性迁移脚本中，不得保留在运行时读取路径。
+- **唯一事实来源**：`autofluid_config.toml`，只由 daemon 侧一个带类型的 schema（`autofluid/core/config.py`，pydantic/dataclass）解析和校验；环境变量只允许覆盖引导参数（监听地址、端口、auth token、数据目录、agent 连接地址），业务参数不得再读环境变量。
+- 新增字段只改 daemon schema + TOML 示例 + API 文档；Rust 不复制默认值/校验规则，TUI 通过 API 读取 schema 与当前值；禁止第二份 TOML 写入路径或前端整文件上传配置；旧节名兼容只允许存在于一次性迁移脚本。
 
 ---
 
@@ -284,10 +238,7 @@ def _open_sw_model(self, ...): ...  # → doc or None
 
 ### 7.2 状态与取消
 
-步骤状态只能由调度器通过单一迁移函数修改；执行器（stage handler / worker agent）
-只上报结果，不直接写状态。取消与暂停统一通过取消令牌传递，不再新增
-`threading.Event` + `sleep` 轮询、也不再新增由执行器自行改写状态的分支。
-状态定义与合法迁移表见 `docs/architecture-redesign.md`。
+步骤状态只能由调度器通过单一迁移函数修改；执行器（stage handler / worker agent）只上报结果，不直接写状态。取消与暂停统一通过取消令牌传递，不再新增 `threading.Event` + `sleep` 轮询或由执行器自行改写状态的分支；状态定义与合法迁移表见 `docs/architecture-redesign.md`。
 
 ### 7.3 COM 清理安全模式
 
@@ -319,17 +270,8 @@ def _disconnect_sw(self, sw_app, doc, sw_model: str):
 
 ### A.1 目标任务状态
 
-```python
-# 仅允许 docs/architecture-redesign.md §4.2 的合法迁移；Paused/Retrying/UnknownRemote 不再存在
-JOB_PENDING   = "pending"     # 等待执行
-JOB_RUNNING   = "running"     # 已租用执行中
-JOB_SUCCEEDED = "succeeded"   # 成功且产物已校验
-JOB_FAILED    = "failed"      # 终态失败
-JOB_CANCELLED = "cancelled"   # 已取消
-```
+合法迁移仅见 `docs/architecture-redesign.md` §4.2；状态仅 `pending`、`running`、`succeeded`、`failed`、`cancelled`（`Paused`/`Retrying`/`UnknownRemote` 不再存在）。
 
 ### A.2 配置数据结构
 
-配置字段、默认值与校验规则统一定义在 daemon 的 schema 中；字段命名、单位后缀
-与迁移边界见 `docs/architecture-redesign.md`。本规范不再维护独立的 TOML↔dict
-↔Rust struct 映射表。
+配置字段、默认值与校验规则统一定义在 daemon schema；字段命名、单位后缀与迁移边界见 `docs/architecture-redesign.md`；本规范不再维护 TOML↔dict↔Rust struct 映射表。

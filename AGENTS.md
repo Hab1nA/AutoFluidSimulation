@@ -61,28 +61,17 @@ Python, Rust, and C# files.
 
 ## Architecture Snapshot
 
-Control-plane architecture (implemented in v4.0.0, single source of truth):
-`docs/architecture-redesign.md`; deployment guide: `deploy/README.md`.
+Control-plane architecture (implemented in v4.0.0, single source of truth): `docs/architecture-redesign.md`; deployment: `deploy/README.md`.
 
 Main layers:
 
-- Control plane (Python asyncio): `autofluid/` (`core/`, `store/`, `orchestrator/`,
-  `api/`, `agent/`, `adapters/`, `cli.py`).
-- Preserved domain adapters: `executor/sw_executor.py`, `engine/sc_process_pool.py`,
-  `executor/spaceclaim_transit.py`, `executor/remote_scripts/`, `bridge/SpaceClaimBridge/`,
-  `utils/excel_reader.py`, `utils/logger.py`.
-- Rust TUI client (pure HTTP + SSE): `autofluid-tui/`.
+- Control plane (Python asyncio): `autofluid/` (`core/`, `store/`, `orchestrator/`, `api/`, `agent/`, `adapters/`, `cli.py`); preserved domain adapters: `executor/sw_executor.py`, `engine/sc_process_pool.py`, `executor/spaceclaim_transit.py`, `executor/remote_scripts/`, `bridge/SpaceClaimBridge/`, `utils/excel_reader.py`, `utils/logger.py`; Rust TUI (HTTP+SSE): `autofluid-tui/`; C# bridge: `bridge/SpaceClaimBridge/`.
 
 Shared contracts:
 
-- Daemon API: FastAPI under `/api/v1` (REST + SSE `/events` + `/blobs/{sha256}` +
-  agent WebSocket `/agent/v1`); default listen `127.0.0.1:8787` (config `[daemon].listen`).
-- `autofluid_config.toml` is the single config source, parsed only by
-  `autofluid/core/config.py`; workers/agents receive paths/params via `register_ack`.
-- `agent` auth uses per-worker tokens (`AUTOFLUID_AGENT_TOKEN_<ID>` or config); HTTP
-  uses `Authorization: Bearer`.
-- Job lifecycle: `pending/running/succeeded/failed/cancelled` with the transition table
-  in `autofluid/core/models.py`; only `SQLiteStore`/:class:`Orchestrator` may write status.
+- Daemon API: FastAPI under `/api/v1` (REST + SSE `/events` + `/blobs/{sha256}` + agent WebSocket `/agent/v1`); default listen `127.0.0.1:8787` (config `[daemon].listen`).
+- `autofluid_config.toml` is the single config source, parsed only by `autofluid/core/config.py`; workers/agents receive paths/params via `register_ack`; HTTP auth `Authorization: Bearer`; agent auth per-worker tokens (`AUTOFLUID_AGENT_TOKEN_<ID>` or config).
+- Job lifecycle: `pending/running/succeeded/failed/cancelled` with transition table in `autofluid/core/models.py`; only `SQLiteStore`/`Orchestrator` may write status.
 - C# `ExitCode` changes must stay compatible with Python `SCProcessPool`.
 
 ## Quality Gates

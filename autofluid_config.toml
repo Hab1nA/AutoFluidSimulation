@@ -1,7 +1,4 @@
-# AutoFluid 单一配置源（见 docs/architecture-redesign.md §6）
-# 引导参数可用环境变量覆盖：AUTOFLUID_CONFIG / AUTOFLUID_DATA_DIR /
-# AUTOFLUID_LOG_DIR / AUTOFLUID_API_TOKEN / AUTOFLUID_AGENT_TOKEN_<ID>
-
+# AutoFluid 单一配置源（docs/architecture-redesign.md §6）；引导变量：AUTOFLUID_CONFIG/DATA_DIR/LOG_DIR/API_TOKEN/AGENT_TOKEN_<ID>
 [daemon]
 listen = "0.0.0.0:8787"
 data_dir = "data/autofluid"
@@ -11,24 +8,16 @@ lease_ttl_seconds = 45.0
 heartbeat_interval_seconds = 10.0
 lease_reap_interval_seconds = 5.0
 dispatch_interval_seconds = 0.5
-
 [table]
 source = "data/model.xlsx"
 header_rows = 2
 key_column = 1
-columns = [
-  { name = "p1", column = 2, type = "float" },
-  { name = "p2", column = 3, type = "float" },
-  { name = "p3", column = 4, type = "float" },
-  { name = "p4", column = 5, type = "float" },
-]
-
+columns = [{ name = "p1", column = 2, type = "float" }, { name = "p2", column = 3, type = "float" }, { name = "p3", column = 4, type = "float" }, { name = "p4", column = 5, type = "float" }]
 [[workers]]
 id = "spica"
 hostname = "spica"
 capabilities = ["solidworks", "spaceclaim"]
 max_jobs = 1
-
 [workers.paths]
 sw_exe = 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe'
 sw_model = 'C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation\data\model.SLDPRT'
@@ -40,7 +29,6 @@ sc_bridge = 'C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation\bridge\S
 scdoc_dir = 'C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation\data\scdoc'
 data_dir = 'C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation\data'
 log_dir = 'C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation\logs'
-
 [workers.params]
 sw_macro_timeout = 3600
 sw_close_doc_on_finish = true
@@ -58,13 +46,11 @@ sc_persistent_enabled = true
 sc_oneshot_fallback_enabled = true
 sc_persistent_ready_timeout = 180
 sc_scdoc_stable_seconds = 3.0
-
 [[workers]]
 id = "ocar"
 hostname = "ocar"
 capabilities = ["fluent"]
 max_jobs = 1
-
 [workers.paths]
 working_dir = 'D:\xkz_1020\workingdir'
 scripts_dir = 'D:\xkz_1020\scripts'
@@ -81,67 +67,19 @@ mpi_bin_dir = 'D:\ANSYS Inc\v241\fluent\fluent24.1.0\multiport\mpi\win64\intel20
 postprocess_output_dir = 'D:\xkz_1020\postprocess'
 postprocess_animation_dir = 'D:\xkz_1020\animation'
 postprocess_metrics_dir = 'D:\xkz_1020\metrics'
-
 [workers.params]
 meshing_processor_count = 16
 solver_processor_count = 96
 solver_iteration_count = 1000
 exit_to_throat_area_ratio = 7.427276607
 cstar_reference = 1830.4
-
 [pipeline]
 id = "gen4"
 version = 1
-
-[[pipeline.stages]]
-name = "sw"
-executor = "solidworks"
-capabilities = ["solidworks"]
-outputs = { step = "{paths.step_dir}/model_gen4.SLDPRT_{config}.step" }
-timeout_seconds = 3600.0
-max_attempts = 2
-backoff_seconds = [30.0, 120.0]
-
-[[pipeline.stages]]
-name = "sc"
-executor = "spaceclaim"
-capabilities = ["spaceclaim"]
-depends_on = ["sw"]
-outputs = { scdoc = "{paths.scdoc_dir}/model_gen4_{config}.scdoc" }
-blob_outputs = ["scdoc"]
-timeout_seconds = 600.0
-max_attempts = 2
-backoff_seconds = [15.0, 60.0]
-
-[[pipeline.stages]]
-name = "meshing"
-executor = "fluent_meshing"
-capabilities = ["fluent"]
-depends_on = ["sc"]
-inputs = { scdoc = "{paths.scdoc_dir}/{artifact_name}" }
-outputs = { msh = "{paths.msh_dir}/model_gen4_{config}.msh.h5" }
-timeout_seconds = 7200.0
-max_attempts = 2
-backoff_seconds = [60.0, 300.0]
-
-[[pipeline.stages]]
-name = "solver"
-executor = "fluent_solver"
-capabilities = ["fluent"]
-depends_on = ["meshing"]
-batch_barrier = "meshing"
-outputs = { case = "{paths.result_dir}/model_gen4_{config}.cas.h5", data = "{paths.result_dir}/model_gen4_{config}.dat.h5" }
-timeout_seconds = 54000.0
-max_attempts = 2
-backoff_seconds = [120.0, 600.0]
-
-[[pipeline.stages]]
-name = "postprocess"
-executor = "fluent_postprocess"
-capabilities = ["fluent"]
-depends_on = ["solver"]
-outputs = { metrics = "{paths.postprocess_metrics_dir}/model_gen4_{config}/model_gen4_{config}.csv" }
-blob_outputs = ["metrics"]
-timeout_seconds = 14400.0
-max_attempts = 2
-backoff_seconds = [60.0, 300.0]
+stages = [
+  { name = "sw", executor = "solidworks", capabilities = ["solidworks"], outputs = { step = "{paths.step_dir}/model_gen4.SLDPRT_{config}.step" }, timeout_seconds = 3600.0, max_attempts = 2, backoff_seconds = [30.0, 120.0] },
+  { name = "sc", executor = "spaceclaim", capabilities = ["spaceclaim"], depends_on = ["sw"], outputs = { scdoc = "{paths.scdoc_dir}/model_gen4_{config}.scdoc" }, blob_outputs = ["scdoc"], timeout_seconds = 600.0, max_attempts = 2, backoff_seconds = [15.0, 60.0] },
+  { name = "meshing", executor = "fluent_meshing", capabilities = ["fluent"], depends_on = ["sc"], inputs = { scdoc = "{paths.scdoc_dir}/{artifact_name}" }, outputs = { msh = "{paths.msh_dir}/model_gen4_{config}.msh.h5" }, timeout_seconds = 7200.0, max_attempts = 2, backoff_seconds = [60.0, 300.0] },
+  { name = "solver", executor = "fluent_solver", capabilities = ["fluent"], depends_on = ["meshing"], batch_barrier = "meshing", outputs = { case = "{paths.result_dir}/model_gen4_{config}.cas.h5", data = "{paths.result_dir}/model_gen4_{config}.dat.h5" }, timeout_seconds = 54000.0, max_attempts = 2, backoff_seconds = [120.0, 600.0] },
+  { name = "postprocess", executor = "fluent_postprocess", capabilities = ["fluent"], depends_on = ["solver"], outputs = { metrics = "{paths.postprocess_metrics_dir}/model_gen4_{config}/model_gen4_{config}.csv" }, blob_outputs = ["metrics"], timeout_seconds = 14400.0, max_attempts = 2, backoff_seconds = [60.0, 300.0] },
+]

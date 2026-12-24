@@ -33,9 +33,7 @@ def _default_sw_paths() -> tuple[str, str]:
     """从 daemon 单一配置的 spica worker 路径中读取默认模型和 Excel。"""
     try:
         from autofluid.core.config import load_config
-
-        config = load_config()
-        for worker in config.workers:
+        for worker in load_config().workers:
             if "sw_model" in worker.paths or "excel" in worker.paths:
                 return worker.paths.get("sw_model", ""), worker.paths.get("excel", "")
     except Exception as exc:

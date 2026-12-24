@@ -1,18 +1,12 @@
 """启动 Rust TUI 客户端（纯 API 客户端）。"""
-
 from __future__ import annotations
-
 import os
 import subprocess
 import sys
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
-
-from utils.tui_launcher import (  # noqa: E402
-    find_rust_tui_binary,
-    print_rust_tui_not_found_help,
-)
+from utils.tui_launcher import find_rust_tui_binary, print_rust_tui_not_found_help  # noqa: E402
 
 if __name__ == "__main__":
     rust_bin = find_rust_tui_binary(PROJECT_DIR)
@@ -24,7 +18,6 @@ if __name__ == "__main__":
     print(f"正在启动 Rust TUI 客户端: {rust_bin}")
     print(f"  daemon API: {env['AUTOFLUID_API_URL']}")
     try:
-        result = subprocess.run([rust_bin], cwd=PROJECT_DIR, env=env)
-        sys.exit(result.returncode)
+        sys.exit(subprocess.run([rust_bin], cwd=PROJECT_DIR, env=env).returncode)
     except KeyboardInterrupt:
         sys.exit(0)
