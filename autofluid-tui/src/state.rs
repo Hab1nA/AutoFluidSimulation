@@ -269,3 +269,14 @@ pub fn export_timestamp() -> String {
     let (year, month, day, hour, minute, second) = unix_to_utc(now_epoch());
     format!("{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn maps_labels_and_focus() {
+        assert_eq!(status_label("succeeded"), "完成");
+        assert_eq!(run_status_label("completed"), "已完成");
+        assert_eq!(FocusZone::CommandInput.cycle_next(), FocusZone::Table);
+    }
+}

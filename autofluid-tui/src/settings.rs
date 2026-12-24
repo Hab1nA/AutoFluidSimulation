@@ -94,3 +94,22 @@ pub fn ensure_visible(selected: usize, scroll: &mut usize, visible: usize) {
         *scroll = (*scroll).min(selected).max(floor);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_and_formats_config_values() {
+        assert_eq!(
+            parse_field_value("integer", "42").map(|v| v.as_i64()),
+            Ok(Some(42))
+        );
+        assert!(parse_field_value("integer", "x").is_err());
+        let field = ConfigField {
+            path: "daemon.listen".into(),
+            kind: "str".into(),
+            value: serde_json::json!("127.0.0.1:8787"),
+        };
+        assert_eq!(format_field_value(&field), "127.0.0.1:8787");
+    }
+}

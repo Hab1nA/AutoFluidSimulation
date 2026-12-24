@@ -211,3 +211,19 @@ impl ApiClient {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_sse_event_and_encodes_path() {
+        let mut parser = SseParser::new();
+        assert!(parser.feed_line("id: 7").is_none());
+        assert!(parser.feed_line("event: state").is_none());
+        assert!(parser.feed_line("data: {\"ok\":true}").is_none());
+        let event = parser.feed_line("").expect("event");
+        assert_eq!((event.id, event.event_type.as_str()), (7, "state"));
+        assert_eq!(event.data["ok"].as_bool(), Some(true));
+        assert_eq!(encode_path_segment("job/a b"), "job%2Fa%20b");
+    }
+}

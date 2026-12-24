@@ -225,3 +225,11 @@ def test_config_update_doctor_and_worker_checks(tmp_path):
     checks = {c["name"]: c for c in doctor["checks"]}
     assert doctor["ok"] is False and checks["worker.w1.path.sw_exe"]["ok"] is False and checks["worker.w1.agent_version"]["ok"] is True
     assert len(store.get_events(types=("worker.checks",))[0]["payload"]["checks"]) == 2
+
+def test_cancel_transitive_downstream_does_not_duplicate(tmp_path):
+    orch, store, _, worker = _start(tmp_path, stages=chain("s1", "s2", "s3"), rows=[("1", 1.0, 2.0)])
+    job = worker.assignments()[0]
+    detail = orch.cancel_job(job["job_id"], now=105.0)
+    assert detail["status"] == "cancelled"
+    statuses = [store.get_job_by_key(detail["run_id"], "1", name)["status"] for name in ("s1", "s2", "s3")]
+    assert statuses == ["cancelled", "cancelled", "cancelled"]

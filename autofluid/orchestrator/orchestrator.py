@@ -497,8 +497,10 @@ class Orchestrator:
         return len(expired)
     def _cancel_single(self, job: Mapping[str, Any], *, reason: str, now: float) -> dict[str, Any] | None:
         job_id = str(job["job_id"])
-        if is_terminal(job["status"]):
+        fresh = self.store.get_job(job_id)
+        if fresh is None or is_terminal(fresh["status"]):
             return None
+        job = fresh
         if job["status"] == JobStatus.RUNNING.value:
             owner = job.get("lease_owner")
             if owner:
@@ -513,14 +515,18 @@ class Orchestrator:
             return
         definition = self._definition(run)
         queue: list[dict[str, Any]] = [dict(job)]
+        seen: set[str] = set()
         while queue:
             current = queue.pop(0)
+            if current["job_id"] in seen:
+                continue
+            seen.add(current["job_id"])
             cancelled = self._cancel_single(current, reason=reason, now=now)
             if cancelled is None:
                 continue
             for stage_name in definition.downstream(str(current["stage"])):
                 target = self.store.get_job_by_key(str(current["run_id"]), str(current["config_key"]), stage_name)
-                if target is not None and target["status"] in _ACTIVE:
+                if target is not None and target["status"] in _ACTIVE and target["job_id"] not in seen:
                     queue.append(target)
     def _cancel_downstream_of(self, job: Mapping[str, Any], *, reason: str, now: float) -> None:
         run = self.store.get_run(str(job["run_id"]))

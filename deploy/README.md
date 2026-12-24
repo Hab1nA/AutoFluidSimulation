@@ -24,10 +24,8 @@ python -m autofluid --url http://127.0.0.1:8787 --token change-me doctor
 ```powershell
 powershell -ExecutionPolicy Bypass -File deploy\install_agent_task.ps1 -ProjectDir "C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation" -AgentConfig "C:\ProgramData\AutoFluid\agent.toml"
 ```
-ocar（Fluent）可用 NSSM 服务（或上面的计划任务）：
-```powershell
-powershell -ExecutionPolicy Bypass -File deploy\install_agent_service.ps1 -ProjectDir "C:\Users\XKZ\Documents\VSCode Projects\AutoFluidSimulation" -AgentConfig "C:\ProgramData\AutoFluid\agent.toml"
-```
+   - 若 Excel COM 提供者是 WPS（SolidWorks 设计表刷新/保存挂起），在 worker params 设置 `sw_detach_excel = true`：导出期间临时移走外部参数表、结束后恢复，仍按导出前快照校验构型集合。
+   - ocar（Fluent）也必须交互式桌面会话：实测 `ui_mode=gui` 的 Fluent 在 Session 0 启动会 Abnormal Exit；用 `install_agent_task.ps1 -User bh` 安装登录计划任务即可。`install_agent_service.ps1`（NSSM 服务）仅适用于 headless Fluent。
 agent 主动出站 `ws://<violet>:8787/agent/v1`；Tailscale 提供链路加密，token 在注册与 blob 请求中校验；需 TLS 可在 uvicorn 前挂反向代理并用 `https://`。
 3. ocar 将远程脚本同步到 `paths.scripts_dir`（`D:\xkz_1020\scripts`，含 `fluent_chemkin_files` → `ref_files_dir`），一次性 `scp`/`robocopy` 即可；控制面不做脚本上传。
 4. 确认在线：`python -m autofluid --url http://violet:8787 --token change-me workers`。
