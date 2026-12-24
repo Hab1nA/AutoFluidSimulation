@@ -1,7 +1,8 @@
 # AutoFluid 代码写作规范
 
 > 本文档总结了本项目的代码命名和风格约定，适用于所有 Python 和 Rust 代码的编写与审查。
-> 最后更新：2026-07-01
+> 目标架构与迁移边界见 `docs/architecture-redesign.md`；本规范只约定写法，不重复设计。
+> 最后更新：2026-12-24
 
 ---
 
@@ -10,11 +11,10 @@
 1. [通用原则](#1-通用原则)
 2. [Python 命名规范](#2-python-命名规范)
 3. [Rust 命名规范](#3-rust-命名规范)
-4. [配置体系规范](#4-配置体系规范)
+4. [配置单源规范](#4-配置单源规范)
 5. [日志风格规范](#5-日志风格规范)
 6. [方法结构与职责](#6-方法与结构职责)
-7. [暂停/停止响应模式](#7-暂停停止响应模式)
-8. [错误处理模式](#8-错误处理模式)
+7. [错误处理模式](#7-错误处理模式)
 
 ---
 
@@ -24,13 +24,13 @@
 
 | 类别 | 风格 | 示例 |
 |------|------|------|
-| 类名 | `PascalCase` | `TaskRunner`, `SCProcessPool`, `PipelineScheduler` |
-| 函数/方法 | `snake_case` | `execute_sw_step()`, `_connect_sw()`, `run_config()` |
-| 常量 | `UPPER_SNAKE_CASE` | `STATUS_COMPLETED`, `MAX_SLOTS`, `ENGINE_CONFIG` |
-| 变量 | `descriptive_snake_case` | `all_configs`, `sw_status_dist`, `paused_sw` |
-| 临时/循环变量 | 简短描述性 | `cn` (config_name), `s` (step_name), `fn` (filename) |
-| 私有方法前缀 | `_snake_case` | `_connect_sw()`, `_rebuild_and_export_per_config()` |
-| 模块级常量 | `UPPER_SNAKE_CASE` | `LOCAL_PATHS`, `OPERATION_TIMEOUTS` |
+| 类名 | `PascalCase` | `Orchestrator`, `SCProcessPool`, `WorkerAgent` |
+| 函数/方法 | `snake_case` | `execute_sw_step()`, `_connect_sw()`, `lease_job()` |
+| 常量 | `UPPER_SNAKE_CASE` | `JOB_RUNNING`, `MAX_ATTEMPTS`, `PIPELINE_CONFIG` |
+| 变量 | `descriptive_snake_case` | `config_key`, `stage_status`, `pending_jobs` |
+| 临时/循环变量 | 简短描述性 | `key` (config_key), `stage`, `fn` (filename) |
+| 私有方法前缀 | `_snake_case` | `_connect_sw()`, `_verify_artifacts()` |
+| 模块级常量 | `UPPER_SNAKE_CASE` | `DEFAULT_LEASE_TTL`, `PIPELINE_CONFIG` |
 
 ### 1.2 基本原则
 
@@ -82,27 +82,12 @@ _terminate_bridge_and_sc()  # 终止 Bridge 及关联 SC 进程
 _build_command()            # 构建启动命令
 ```
 
-### 2.3 调度器方法命名
+### 2.3 控制面命名
 
-```python
-# 调度器核心
-start_pipeline()              # 启动/继续流水线
-pause()                       # 暂停流水线
-resume()                      # 恢复流水线
-stop()                        # 停止流水线
-reset_config()                # 重置指定构型步骤
-
-# 内部方法
-_prepare_sw_retry()           # SW 重试准备（taskkill + 监控器重置）
-_resume_paused_steps()        # 恢复暂停的步骤（SW + SC）
-scan_completed_downstream()   # 同步下游步骤状态与文件系统（SWPhaseHandler）
-execute_with_retry()          # 通用重试包装器（RetryManager）
-monitor_loop()                # 全局屏障监控线程（BarrierCoordinator）
-_dispatch_solver_tasks()      # 屏障通过后分发 Solver（BarrierCoordinator）
-_execute_or_recover_postprocess_for_config()  # 恢复/启动 PostProcess（BarrierCoordinator）
-_wait_for_postprocess_completion()  # 轮询 PostProcess 完成标志（BarrierCoordinator）
-pause_aware_sleep()           # 可响应暂停/停止的 sleep（独立函数）
-```
+调度器、队列、worker 相关代码统一使用目标架构词汇：`job`（一次步骤执行）、
+`attempt`（一次重试尝试）、`lease`（执行租约）、`stage`（流水线阶段）、
+`run`（一次批次）、`artifact`（产物清单条目）。不要再新增 `*_monitor_loop`、
+`pause_aware_sleep` 这类以轮询线程为中心的命名。
 
 ### 2.4 变量命名规则
 
@@ -151,101 +136,43 @@ for s in ["sc", "transfer"]:     # s = step_name, 合理
 
 ```rust
 // 结构体 PascalCase
-pub struct SettingsConfig { ... }
-pub struct EngineConfig { ... }
-pub struct OperationTimeouts { ... }
+pub struct JobRecord { ... }
+pub struct WorkerInfo { ... }
+pub struct ArtifactEntry { ... }
 
 // 字段 snake_case
-pub struct EngineConfig {
-    pub watchdog_interval: f64,
-    pub sw_macro_timeout: u64,
-    pub sw_close_doc_on_finish: bool,
-    pub sc_timeout: u64,
-    pub transfer_timeout: u64,
-    pub meshing_timeout: u64,
-    pub solver_timeout: u64,
-    pub max_retries: u32,
-    pub state_refresh_interval: f64,
+pub struct JobRecord {
+    pub job_id: String,
+    pub stage: String,
+    pub config_name: String,
+    pub attempt: u32,
+    pub status: JobStatus,
+    pub lease_expires_at: Option<u64>,
 }
 ```
 
 ### 3.2 枚举与匹配
 
-```rust
-pub enum SettingCategory {
-    LocalPaths,
-    RemoteConnection,
-    RemoteDirs,
-    StepPatterns,
-    SolidWorks,
-    SpaceClaim,
-    Meshing,
-    Solver,
-    GlobalSettings,
-}
+Rust 侧只保留 UI 与 API 客户端需要的类型；不要把 Python 端的配置默认值、
+校验规则或状态迁移逻辑照着抄一份。能由 daemon 通过 API 下发的，Rust 不定义。
 
-impl SettingCategory {
-    pub fn display_label(self, idx: usize) -> &'static str {
-        match self {
-            SettingCategory::SolidWorks => match idx {
-                0 => "SW宏超时(秒)",
-                1 => "完成后关闭文档",
-                // ...
-                _ => "",
-            },
-            // ...
-        }
-    }
-}
-```
+### 3.3 API 字段命名
 
-### 3.3 配置字段名称命名
-
-- 使用 `snake_case`，与 Python 端 `dict` 键名**完全一致**
-- 单位标注在字段名或显示标签中明确标明：`sw_macro_timeout`（配置键）→ `"SW宏超时(秒)"`（显示标签）
+- 使用 `snake_case`，以 daemon 的 OpenAPI/JSON 字段名为唯一来源
+- 单位标注在字段名或显示标签中明确标明：`solver_timeout_seconds` → `"求解超时(秒)"`
 
 ---
 
-## 4. 配置体系规范
+## 4. 配置单源规范
 
-### 4.1 配置分层
-
-```
-autofluid_config.toml  ← 用户可编辑的 TOML 配置文件
-    ↕ TUI 可通过 Settings 页面读写
-     ↕ Python reload_config_from_toml() 读取
-        ↓
-LOCAL_PATHS         dict  ← [local_paths] 节
-REMOTE_CONFIG       dict  ← [remote_config] 节
-STEP_FILE_PATTERNS  dict  ← [step_file_patterns] 节
-ENGINE_CONFIG       dict  ← [solidworks] + [spaceclaim] + [meshing] + [solver] + [global_settings] 节合并
-OPERATION_TIMEOUTS  dict  ← [solidworks] + [spaceclaim] + [global_settings] 节合并
-```
-
-> **向后兼容**：Python 端也支持旧格式 `[engine_config]` / `[operation_timeouts]` 顶级节，
-> 但默认 TOML 文件和 Rust TUI Settings 使用细分节名。
-
-### 4.2 数据流
-
-```
-Rust TUI Settings 页面 → 写入 autofluid_config.toml
-                                              ↓
-                                    Python reload_config_from_toml()
-                                              ↓
-                              ENGINE_CONFIG.update(toml_data["solidworks"])
-                              ENGINE_CONFIG.update(toml_data["spaceclaim"])
-                              ENGINE_CONFIG.update(toml_data["meshing"])
-                              ENGINE_CONFIG.update(toml_data["solver"])
-                              ENGINE_CONFIG.update(toml_data["global_settings"])
-                              OPERATION_TIMEOUTS.update(toml_data["solidworks"])
-                              ...
-```
-
-### 4.3 常量来源优先级
-
-1. 环境变量（最高优先级，用于部署/CI）
-2. `autofluid_config.toml`（中等优先级，用户通过 TUI 设置）
-3. `engine/config.py` 中的硬编码默认值（最低优先级）
+- **唯一事实来源**：`autofluid_config.toml`，且只由 daemon 侧的一个带类型的
+  schema（`pydantic-settings` / dataclass）解析和校验。
+- 环境变量只允许覆盖引导参数（监听地址、端口、auth token、数据目录、
+  agent 连接地址）。业务参数不得再读环境变量。
+- 新增配置字段时：只改 daemon schema + TOML 示例 + API 文档；不要同时在
+  Rust 侧复制默认值和校验规则。TUI 通过 API 读取 schema 与当前值。
+- 不允许再出现第二份 TOML 写入路径，也不允许前端整文件上传配置。
+- 兼容旧节名的迁移逻辑只允许存在于一次性迁移脚本中，不得保留在运行时读取路径。
 
 ---
 
@@ -337,38 +264,9 @@ execute_sc_step()           # 入口 (委托 SCProcessPool)
 
 ---
 
-## 7. 暂停/停止响应模式
+## 7. 错误处理模式
 
-### 7.1 可中断 vs 不可中断
-
-| 步骤 | 可中断 | 响应机制 |
-|------|--------|----------|
-| SW (COM 调用) | ❌ | 仅检查标志位，COM 同步调用结束后响应 |
-| SC (子进程) | ✅ | 轮询循环中检测 `paused_event`，立即 `kill()` |
-| Transfer (SSH) | ✅ | 依赖 SSH 操作完成时机 |
-| Meshing/Solver (远程) | ✅ | 轮询标志文件间隔中检查标志 |
-
-### 7.2 统一暂停检查模式
-
-```python
-# 在轮询循环或长时间操作中使用
-while self._paused.is_set() and not self._stopped.is_set():
-    time.sleep(1)
-if self._stopped.is_set():
-    return  # 或 break/continue
-```
-
-### 7.3 暂停恢复策略
-
-- **SW 步骤**：检查 STEP 文件 → 存在则 Completed，缺失则 Error + 清除 `sw_macro_started`
-- **SC 步骤**：检查 SCDOC 文件 → 存在则 Completed，缺失+STEP存在则重新入队
-- **其他步骤**：通过 `set_all_paused_to_running(exclude_steps=["sw", "sc"])` 统一恢复
-
----
-
-## 8. 错误处理模式
-
-### 8.1 返回值约定
+### 7.1 返回值约定
 
 ```python
 # 执行方法统一返回 bool
@@ -384,23 +282,14 @@ def _connect_sw(self): ...  # → sw_app or None
 def _open_sw_model(self, ...): ...  # → doc or None
 ```
 
-### 8.2 状态转换概览
+### 7.2 状态与取消
 
-```
-Waiting → Running → Retrying → Paused → Running → ... → Completed
-                ↘ UnknownRemote → (恢复) → Running
-                                             ↘ Error
-                   ↗ Paused (暂停时直接被归档)
-```
+步骤状态只能由调度器通过单一迁移函数修改；执行器（stage handler / worker agent）
+只上报结果，不直接写状态。取消与暂停统一通过取消令牌传递，不再新增
+`threading.Event` + `sleep` 轮询、也不再新增由执行器自行改写状态的分支。
+状态定义与合法迁移表见 `docs/architecture-redesign.md`。
 
-- `set_step_status(cn, step, STATUS_RUNNING)` 开始执行
-- 成功 → `STATUS_COMPLETED`
-- 失败且有重试次数 → `STATUS_RETRYING`
-- 远程任务状态无法判定 → `STATUS_UNKNOWN_REMOTE`
-- 暂停 → `STATUS_PAUSED`
-- 最终失败 → `STATUS_ERROR`
-
-### 8.3 COM 清理安全模式
+### 7.3 COM 清理安全模式
 
 ```python
 def _disconnect_sw(self, sw_app, doc, sw_model: str):
@@ -428,47 +317,19 @@ def _disconnect_sw(self, sw_app, doc, sw_model: str):
 
 ## 附录 A: 速查表
 
-### A.1 常用状态常量
+### A.1 目标任务状态
 
 ```python
-STATUS_WAITING         = "Waiting"         # 等待执行
-STATUS_RUNNING         = "Running"         # 正在执行
-STATUS_PAUSED          = "Paused"          # 已暂停
-STATUS_RETRYING        = "Retrying"        # 重试中
-STATUS_COMPLETED       = "Completed"       # 已完成
-STATUS_ERROR           = "Error"           # 出错
-STATUS_UNKNOWN_REMOTE  = "UnknownRemote"   # 远程任务状态未知，等待受控恢复/清理
+# 仅允许 docs/architecture-redesign.md §4.2 的合法迁移；Paused/Retrying/UnknownRemote 不再存在
+JOB_PENDING   = "pending"     # 等待执行
+JOB_RUNNING   = "running"     # 已租用执行中
+JOB_SUCCEEDED = "succeeded"   # 成功且产物已校验
+JOB_FAILED    = "failed"      # 终态失败
+JOB_CANCELLED = "cancelled"   # 已取消
 ```
 
-### A.2 超时配置键
+### A.2 配置数据结构
 
-```python
-# 位于 ENGINE_CONFIG dict:
-"sw_macro_timeout"       # SW 总超时
-"sc_timeout"             # SC 执行超时
-"transfer_timeout"       # 文件传输超时
-"meshing_timeout"        # 网格超时
-"solver_timeout"         # 求解超时
-"max_retries"            # 最大重试次数（SW/SC/Transfer/Meshing 统一）
-
-# 位于 OPERATION_TIMEOUTS dict:
-"sw_startup"             # SW 启动超时
-"sw_dispatch_startup_delay"  # SW Dispatch 启动延迟
-"sc_poll_interval"           # SC 轮询间隔
-"ssh_connection"             # SSH 连接超时
-```
-
-### A.3 配置节与模块对应
-
-| TOML 节 | Python dict | Rust struct | 用途 |
-|---------|-------------|-------------|------|
-| `[local_paths]` | `LOCAL_PATHS` | `LocalPaths` | 本地文件/程序路径 |
-| `[remote_config]` | `REMOTE_CONFIG` | `RemoteConfig` | 远程工作站信息 |
-| `[step_file_patterns]` | `STEP_FILE_PATTERNS` | `StepFilePatterns` | 文件名模板 |
-| `[solidworks]` | `ENGINE_CONFIG`（合并） | `EngineConfig` | SW 引擎行为参数 |
-| `[spaceclaim]` | `ENGINE_CONFIG`（合并） | `EngineConfig` | SC 引擎行为参数 |
-| `[meshing]` | `ENGINE_CONFIG`（合并） | `EngineConfig` | 网格引擎行为参数 |
-| `[solver]` | `ENGINE_CONFIG`（合并） | `EngineConfig` | 求解引擎行为参数 |
-| `[global_settings]` | `ENGINE_CONFIG`（合并） | `EngineConfig` | 全局引擎行为参数 |
-
-> **向后兼容**：Python 端仍支持旧的 `[engine_config]` / `[operation_timeouts]` 顶级节格式，但当前默认 TOML 文件和 Rust TUI Settings 使用细分节名。详见 4.1 节。
+配置字段、默认值与校验规则统一定义在 daemon 的 schema 中；字段命名、单位后缀
+与迁移边界见 `docs/architecture-redesign.md`。本规范不再维护独立的 TOML↔dict
+↔Rust struct 映射表。

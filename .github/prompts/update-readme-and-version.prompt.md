@@ -78,7 +78,6 @@ agent: "agent"
 | `README.md` | 标题行 `Pipeline Daemon Engine vX.Y.Z` | `vX.Y.Z` |
 | `README.md` | 底部版本标记 `版本: vX.Y.Z` | `vX.Y.Z` |
 | `autofluid-tui/Cargo.toml` | `version = "X.Y.Z"` | `X.Y.Z`（无 v 前缀） |
-| `docs/architecture-refactoring-plan.md` | `AutoFluid vX.Y.Z` | `vX.Y.Z` |
 
 **注意**：
 - `autofluid-tui/Cargo.lock` 中的版本会由 `cargo` 自动更新，不要手动修改

@@ -61,6 +61,10 @@ Python, Rust, and C# files.
 
 ## Architecture Snapshot
 
+Target control-plane architecture and migration plan (single source of truth
+for redesign work): `docs/architecture-redesign.md`. The notes below describe
+the current implementation until the cutover completes.
+
 Main layers:
 
 - Python daemon and executors: `engine/`, `executor/`, `ipc/`, `utils/`

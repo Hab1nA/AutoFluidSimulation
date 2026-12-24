@@ -2,6 +2,11 @@
 
 > **Pipeline Daemon Engine v3.0.0** — Client/Server 分离架构的批量仿真调度系统
 
+> **架构状态（2026-12-24）**：本文档描述现有实现与用法。当前生产拓扑为
+> `spica`（Rust TUI + LocalWorker + SolidWorks/SpaceClaim）→ `violet`（daemon）→
+> `ocar`（唯一远程工作站）。旧的多工作站并行、SSH 隧道与 TUI 运维逻辑已判定为
+> 架构债务，目标架构与迁移方案见 [`docs/architecture-redesign.md`](docs/architecture-redesign.md)。
+
 ---
 
 ## 项目概述
@@ -18,10 +23,10 @@ AutoFluid 是一个**全自动 CFD 仿真流水线控制系统**，用于批量�
 - **DAG 异步调度**: Producer-Consumer 队列 + 全局 Barrier，边导出边处理的并行流水线
 - **SCProcessPool**: 1 槽位常驻进程池管理 SpaceClaim 并发调用（可通过 sc_max_slots 扩展），含等待队列与断点续传
 - **C# Bridge**: SpaceClaim 通过 C# `SpaceClaimBridge.exe` 进程检测模式调用，三相 GUI 就绪检测
-- **多工作站并行**: 支持最多 4 台远程工作站并行网格划分与求解，`[[workstations]]` TOML 数组独立配置每台主机的 SSH/路径/Conda 参数
-- **远程编排**: SSH + PowerShell `Start-Process` 在远程工作站启动独立后台进程
+- **单工作站远程执行**: 当前生产仅一台远程工作站（ocar）；`[[workstations]]` 多工作站槽位与隧道代码为待删除遗留
+- **远程编排**: SSH + Windows 计划任务 + flag 文件轮询（待替换为 worker agent 协议，见架构重塑方案）
 - **优雅关闭**: `quit full` 安全退出，自动断开 SSH、停止监控、清理残留进程
-- **Worker 生命周期管理**: TUI 内 `worker start/stop/restart` 统一管理本地 Worker 进程和工作站 SSH 隧道
+- **Worker 生命周期管理**: 当前由 TUI 内 `worker start/stop/restart` 管理本地 Worker 与 SSH 隧道；重构后运维逻辑移出前端
 
 ---
 
@@ -115,7 +120,7 @@ SW 导出 → SC 转换 → Transfer 传输 → Meshing 网格 → Solver 求解
 
 1. **SW 阶段**: 串行遍历所有构型，导出同时文件监控器并行推送下游
 2. **SC → Transfer → Meshing**: SC + Transfer 各 1 个 Worker 线程组成流水线
-3. **多工作站调度**: Meshing 和 Solver 任务按槽位分配到多台远程工作站并行执行
+3. **工作站调度**: 当前生产为单工作站（ocar）；多工作站槽位分配属于未使用遗留代码
 4. **全局 Barrier**: 所有 Meshing 完成后统一解锁 Solver
 5. **Solver 阶段**: 所有构型跨工作站并行启动求解
 6. **PostProcess 阶段**: Solver 完成后自动触发后处理指标计算
@@ -234,11 +239,8 @@ AutoFluidSimulation/
 │   └── autofluid_cli.py     # 服务器端命令行管理工具
 │
 ├── docs/                    # 项目文档
+│   ├── architecture-redesign.md # 控制面重构方案（唯一架构事实来源）
 │   ├── code-style-guide.md  # 代码规范
-│   ├── architecture-refactoring-plan.md # 远期架构改进计划
-│   ├── current-daemon-architecture.md # 当前 Daemon 架构说明
-│   ├── log-directory-structure-design.md # 日志目录结构设计
-│   ├── tunnel-watchdog-architecture.md # 隧道 Watchdog 架构
 │   └── Fluent仿真数据采集与五项研究指标计算报告.md # 仿真数据采集报告
 │
 └── tests/                   # 测试（46 个测试文件）
@@ -440,7 +442,7 @@ python -c "import win32com.client; sw = win32com.client.Dispatch('SldWorks.Appli
 | **Conda 环境 `pyfluent`**                             | 包含 PyFluent 的 Conda 虚拟环境，用于网格划分和求解 |
 | **ANSYS Fluent 2024 R1+**                               | CFD 求解器，需通过 `pyfluent` Conda 环境调用      |
 
-> **多工作站支持**：v3.0 起支持通过 `[[workstations]]` TOML 数组配置多台远程工作站（最多 4 台）。每台工作站可独立配置 SSH 连接、Conda 路径、Fluent 路径和工作目录。调度器按槽位自动分配任务到可用工作站。兼容旧版 `[remote_config]` 单工作站配置。
+> **当前拓扑**：生产环境只有一台远程工作站（ocar），violet 经 Tailscale 转发直连。`[[workstations]]` 多工作站槽位/迁移/隧道能力是未使用的遗留代码，重构方案会将其删除；未来多工作站由 worker agent 注册自然支持。
 
 **远程 SSH 配置检查清单**：
 
@@ -777,7 +779,7 @@ python main.py --all           # 同时启动
 | ------------------------ | ----------------------------------------------------------- |
 | `[local_paths]`        | 本地路径（SW/SC 可执行文件、模型、Excel、输出目录等）       |
 | `[remote_config]`      | SSH 连接 + 远程目录和脚本路径（单工作站默认配置）           |
-| `[[workstations]]`     | 多工作站配置（数组，每项含独立 SSH/路径/Conda 参数）        |
+| `[[workstations]]`     | 多工作站配置数组（遗留能力，当前生产仅单台 ocar）            |
 | `[step_file_patterns]` | 各步骤输出文件命名模式                                      |
 | `[solidworks]`         | SolidWorks 自动化参数（宏超时、窗口控制、启动延迟等）       |
 | `[spaceclaim]`         | SpaceClaim 自动化参数（脚本超时、轮询间隔、GUI 就绪检测等） |
@@ -788,7 +790,7 @@ python main.py --all           # 同时启动
 | `[ipc_config]`         | IPC 通信参数（主机、端口、超时、最大连接数）                |
 | `[server]`             | 服务器模式参数（项目目录等）                                |
 
-> **向后兼容**：Python 侧硬编码默认值仍使用 `[engine_config]` 和 `[operation_timeouts]` 键名，TOML 中使用上述新键名即可覆盖。`[[workstations]]` 为 v3.0 新增的多工作站配置，`[remote_config]` 保留作为默认/回退配置。
+> **兼容遗留**：Python 侧硬编码默认值仍使用 `[engine_config]` 和 `[operation_timeouts]` 键名，TOML 中使用上述新键名即可覆盖。该双轨配置将在控制面重构中收敛为单一 schema（见 `docs/architecture-redesign.md`）。
 
 敏感信息（SSH 密码）通过 `.env` 文件设置：
 
@@ -825,8 +827,8 @@ TUI ↔ Daemon 通过 TCP `127.0.0.1:9527` 通信，JSON 文本协议（`\n` 分
 | `reset_step`        | 重置步骤状态             |
 | `clean_step`        | 清理步骤文件             |
 | `reload_config`     | 重载 TOML 配置           |
-| `worker_start`      | 启动所有 Worker（含多工作站SSH隧道） |
-| `worker_stop`       | 停止所有 Worker（含SSH隧道关闭）   |
+| `worker_start`      | 启动所有 Worker（当前实现含 SSH 隧道，属待删除遗留） |
+| `worker_stop`       | 停止所有 Worker（当前实现含 SSH 隧道关闭）   |
 | `worker_restart`    | 重启所有 Worker          |
 | `worker_register`   | LocalWorker 注册         |
 | `worker_heartbeat`  | LocalWorker 心跳         |
@@ -891,11 +893,8 @@ compile_noref.bat    # 免引用版本
 
 ## 开发
 
+- 架构重塑方案（唯一架构事实来源）见 `docs/architecture-redesign.md`
 - 编码规范见 `docs/code-style-guide.md`
-- 远期架构规划见 `docs/architecture-refactoring-plan.md`
-- Daemon 拆分实现见 `docs/current-daemon-architecture.md`
-- 日志目录结构见 `docs/log-directory-structure-design.md`
-- 隧道 Watchdog 见 `docs/tunnel-watchdog-architecture.md`
 - Python: ruff linting + mypy 类型检查
 - Rust: `cargo check` + `cargo clippy`
 
