@@ -914,9 +914,9 @@ class TestDesignTableImportStrategy(unittest.TestCase):
         mock_doc.GetDesignTable.return_value = design_table
         return design_table
 
-    def test_update_table_failure_aborts_export(self):
-        """UpdateTable 返回 False 时不能继续 ShowConfiguration2/SaveAs。"""
-        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+    def test_update_table_failure_aborts_export_when_configs_missing(self):
+        """UpdateTable 失败且模型构型集合不匹配时不能继续 ShowConfiguration2/SaveAs。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["other"])
         design_table = self._attach_design_table(mock_doc, "")
         design_table.UpdateTable.return_value = False
 
@@ -931,7 +931,31 @@ class TestDesignTableImportStrategy(unittest.TestCase):
         self.assertFalse(result)
         mock_doc.ShowConfiguration2.assert_not_called()
         mock_doc.Extension.SaveAs.assert_not_called()
+        self.assertIn("设计表未同步", self.runner._sw_executor.last_error)
         self.assertIn("UpdateTable", self.runner._sw_executor.last_error)
+
+    def test_update_table_failure_accepts_pref_refreshed_configs(self):
+        """WPS COM UpdateTable 异常但 OpenDoc6 首选项已同步构型时继续导出。"""
+        mock_app, mock_doc = create_mock_sw_app(config_names=["0"])
+        design_table = self._attach_design_table(mock_doc, "")
+        design_table.UpdateTable.return_value = False
+        mock_doc.ShowConfiguration2.return_value = True
+        mock_doc.Extension.Rebuild.return_value = True
+        mock_doc.Extension.SaveAs.side_effect = (
+            lambda filepath, *_args: open(filepath, "wb").write(b"STEP") or True
+        )
+
+        excel_path = os.path.join(self.tmpdir, "params.xlsx")
+        self._write_excel(excel_path, [0])
+        design_table.FileName = excel_path
+        step_dir = os.path.join(self.tmpdir, "step")
+        os.makedirs(step_dir)
+
+        result = self._export_with_mock_doc(mock_app, mock_doc, excel_path, step_dir)
+
+        self.assertTrue(result)
+        mock_doc.ShowConfiguration2.assert_called()
+        mock_doc.Extension.SaveAs.assert_called()
 
     def test_design_table_without_link_to_file_aborts_export(self):
         """LinkToFile=False 时不能假装设计表已刷新。"""

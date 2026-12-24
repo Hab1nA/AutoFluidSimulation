@@ -84,6 +84,7 @@ class SWExecutor:
         self._last_open_error: Exception | None = None
         self._design_table_checked = False
         self._pending_design_table_snapshot: tuple[str, bytes] | None = None
+        self._excel_detached = False
 
     def set_control_events(
         self,
@@ -135,11 +136,14 @@ class SWExecutor:
         """导出单个构型，并在打开/导出全过程保护源 Excel 设计表。"""
         if not self._recover_pending_design_table_snapshot():
             return False
+        self._recover_detached_excel()
         snapshot = self._capture_design_table_snapshot()
+        detached = self._detach_excel_for_wps(snapshot)
         result = False
         try:
             result = self._export_sw_per_config_admitted_impl(config_name, snapshot)
         finally:
+            self._reattach_detached_excel(detached, snapshot)
             if not self._restore_design_table_snapshot(snapshot):
                 # 恢复失败时保留快照，下一次调用先恢复再允许任何导出，
                 # 防止把已被 SW 改写的 Excel 当成新基线。
@@ -147,6 +151,77 @@ class SWExecutor:
                 self._design_table_checked = False
                 result = False
         return result
+
+    @staticmethod
+    def _detached_excel_path(excel_path: str) -> str:
+        return f"{excel_path}.autofluid_detached"
+
+    def _recover_detached_excel(self) -> None:
+        """上次进程中断遗留的 Excel 临时移走文件，先恢复回原路径。"""
+        excel_path = str(LOCAL_PATHS.get("excel") or "")
+        if not excel_path or os.path.exists(excel_path):
+            return
+        detached = self._detached_excel_path(excel_path)
+        if os.path.exists(detached):
+            try:
+                os.replace(detached, excel_path)
+                logger.warning("[SW-DesignTable] 已恢复上次遗留的源 Excel: %s", excel_path)
+            except OSError as e:
+                logger.error("[SW-DesignTable] 恢复遗留源 Excel 失败: %s", e)
+
+    def _detach_excel_for_wps(
+        self,
+        snapshot: tuple[str, bytes] | None,
+    ) -> str | None:
+        """WPS 作为 Excel COM 提供者时，导出期间短暂移走外部设计表。
+
+        真机实测：WPS 自动化会让 SolidWorks 在 ShowConfiguration2/SaveAs 时
+        弹出保存设计表对话框并无限等待；模型内已有构型仍可正常切换和导出。
+        仅在显式启用 `sw_detach_excel` 且成功读取快照后执行。
+        """
+        self._excel_detached = False
+        if not ENGINE_CONFIG.get("sw_detach_excel"):
+            return None
+        if snapshot is None:
+            return None
+        excel_path = snapshot[0]
+        if not os.path.exists(excel_path):
+            return None
+        detached = self._detached_excel_path(excel_path)
+        try:
+            if os.path.exists(detached):
+                os.remove(detached)
+            os.replace(excel_path, detached)
+            self._excel_detached = True
+            logger.info(
+                "[SW-DesignTable] WPS 环境：导出期间临时移走源 Excel 以避免设计表保存挂起: %s",
+                excel_path,
+            )
+            return detached
+        except OSError as e:
+            logger.warning("[SW-DesignTable] 临时移走源 Excel 失败，继续常规流程: %s", e)
+            return None
+
+    def _reattach_detached_excel(
+        self,
+        detached: str | None,
+        snapshot: tuple[str, bytes] | None,
+    ) -> None:
+        self._excel_detached = False
+        if not detached:
+            return
+        excel_path = snapshot[0] if snapshot else detached[: -len(".autofluid_detached")]
+        try:
+            if os.path.exists(detached):
+                if os.path.exists(excel_path):
+                    os.remove(detached)
+                else:
+                    os.replace(detached, excel_path)
+            elif not os.path.exists(excel_path):
+                self._restore_design_table_snapshot(snapshot)
+            logger.info("[SW-DesignTable] 已恢复源 Excel: %s", excel_path)
+        except OSError as e:
+            logger.error("[SW-DesignTable] 恢复源 Excel 失败: %s", e)
 
     def _recover_pending_design_table_snapshot(self) -> bool:
         """上一次恢复失败时，先完成恢复，禁止在污染的表上继续导出。"""
@@ -568,7 +643,7 @@ class SWExecutor:
                 logger.info("[SW-Cleanup] 检测到残留 SolidWorks 进程，正在终止...")
                 kill_result = subprocess.run(
                     ["taskkill", "/f", "/im", "SLDWORKS.exe"],
-                    capture_output=True, text=True, timeout=30,
+                    capture_output=True, text=True, errors="replace", timeout=30,
                 )
                 if kill_result.returncode == 0:
                     logger.info("[SW-Cleanup] ✓ 残留 SolidWorks 进程已终止，等待 3 秒...")
@@ -590,7 +665,7 @@ class SWExecutor:
         try:
             result = subprocess.run(
                 ["tasklist", "/fi", "IMAGENAME eq SLDWORKS.exe", "/fo", "csv", "/nh"],
-                capture_output=True, text=True, timeout=timeout,
+                capture_output=True, text=True, errors="replace", timeout=timeout,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
             logger.debug(f"[SW-Cleanup] 检查 SolidWorks 进程时异常: {e}")
@@ -671,10 +746,11 @@ class SWExecutor:
             logger.debug(f"[SW-DesignTable] 读取链接设计表更新首选项失败: {e}")
             return None
 
+        target = 0 if getattr(self, "_excel_detached", False) else self._SW_UPDATE_DESIGN_TABLE_MODEL
         try:
             applied = sw_app.SetUserPreferenceIntegerValue(
                 self._SW_PREF_UPDATE_OUT_OF_DATE_LINKED_DESIGN_TABLE,
-                self._SW_UPDATE_DESIGN_TABLE_MODEL,
+                target,
             )
             if applied is False or applied == 0:
                 logger.error(
@@ -683,9 +759,9 @@ class SWExecutor:
                 return None
             else:
                 logger.info(
-                    "[SW-DesignTable] 已设置打开时用 Excel 更新设计表 (pref 214: %s -> %s)",
+                    "[SW-DesignTable] 已设置打开时更新设计表首选项 (pref 214: %s -> %s)",
                     previous,
-                    self._SW_UPDATE_DESIGN_TABLE_MODEL,
+                    target,
                 )
         except Exception as e:
             logger.warning(f"[SW-DesignTable] 设置链接设计表更新首选项异常: {e}")
@@ -942,23 +1018,9 @@ class SWExecutor:
             return False
         expected = {str(config_name) for config_name in configs}
 
-        # Excel 必须仍属于当前状态库对应的构型指纹；运行中被修改时拒绝导出。
-        db_name = os.path.basename(str(getattr(self.state, "db_path", "") or ""))
-        if db_name.startswith("pipeline_state_") and db_name.endswith(".db"):
-            from engine.config_fingerprint import compute_config_fingerprint
-
-            current_fp = compute_config_fingerprint(configs)
-            if db_name != f"pipeline_state_{current_fp}.db":
-                self.last_error = (
-                    "[SW-DesignTable] Excel 构型/参数已变化，与当前状态库 "
-                    f"{db_name} 不一致；请停止流水线并重启以创建新批次"
-                )
-                logger.error(self.last_error)
-                return False
-
         # OpenDoc6 期间 SW 可能回写源 Excel；若发生，恢复快照并中止，
         # 不能用被改写后的表作为校验基线。
-        if snapshot is not None:
+        if snapshot is not None and not getattr(self, "_excel_detached", False):
             try:
                 with open(excel_path, "rb") as handle:
                     live_bytes = handle.read()
@@ -1006,21 +1068,29 @@ class SWExecutor:
             table_file = str(getattr(design_table, "FileName", "") or "")
         except Exception:
             table_file = ""
+        detached = getattr(self, "_excel_detached", False)
         if not table_file or os.path.normcase(os.path.abspath(table_file)) != (
             os.path.normcase(os.path.abspath(excel_path))
         ):
-            self.last_error = (
-                "[SW-DesignTable] 模型链接的 Excel 与配置不一致: "
-                f"model={table_file or '(空)'} config={excel_path}"
-            )
-            logger.error(self.last_error)
-            return False
+            if detached:
+                logger.info(
+                    "[SW-DesignTable] WPS 环境已临时移走源 Excel（模型报告链接=%s），"
+                    "按导出前 Excel 快照与模型构型集合继续校验",
+                    table_file or "(空)",
+                )
+            else:
+                self.last_error = (
+                    "[SW-DesignTable] 模型链接的 Excel 与配置不一致: "
+                    f"model={table_file or '(空)'} config={excel_path}"
+                )
+                logger.error(self.last_error)
+                return False
 
         try:
             link_to_file = bool(getattr(design_table, "LinkToFile", True))
         except Exception:
             link_to_file = True
-        if not link_to_file:
+        if not link_to_file and not detached:
             self.last_error = "[SW-DesignTable] 设计表未启用 LinkToFile，无法从 Excel 刷新"
             logger.error(self.last_error)
             return False
@@ -1032,7 +1102,10 @@ class SWExecutor:
             design_table.Updatable = False
             updated_feature = self._com_attribute(design_table, "UpdateFeature")
             if updated_feature is False or updated_feature == 0:
-                raise RuntimeError("UpdateFeature 返回 False")
+                # 真机（WPS/COM）UpdateFeature 可能返回 False；是否同步以构型集合校验为准。
+                logger.warning(
+                    "[SW-DesignTable] UpdateFeature 返回 False，继续以构型集合校验为准"
+                )
             current_updatable = getattr(design_table, "Updatable", None)
             if current_updatable is True or current_updatable == 1:
                 raise RuntimeError("Updatable 回读仍为 True")
@@ -1044,18 +1117,30 @@ class SWExecutor:
 
         # 辅助刷新：把设计表内容应用到模型。真正从磁盘重读 Excel 依赖
         # OpenDoc6 前的 swExternalReferencesUpdateOutOfDateLinkedDesignTable 设置。
-        try:
-            update_table = getattr(design_table, "UpdateTable", None)
-            if not callable(update_table):
-                raise RuntimeError("设计表不支持 UpdateTable")
-            updated = update_table(self._SW_UPDATE_DESIGN_TABLE_ALL, True)
-            if updated is False or updated == 0:
-                raise RuntimeError("UpdateTable(All) 返回 False")
-            logger.info("[SW-DesignTable] UpdateTable(All) 完成")
-        except Exception as e:
-            self.last_error = f"[SW-DesignTable] 刷新设计表失败: {e}"
-            logger.error(self.last_error)
-            return False
+        # 真机暴露：Windows 上 WPS 自动化可能在 UpdateTable 时抛 COM 异常，
+        # 但 OpenDoc6 首选项刷新已经生效；此时是否继续由模型构型集校验决定。
+        update_error: str | None = None
+        if getattr(self, "_excel_detached", False):
+            update_error = "WPS 环境已临时移走源 Excel，跳过 UpdateTable"
+            logger.info("[SW-DesignTable] %s", update_error)
+        else:
+            try:
+                update_table = getattr(design_table, "UpdateTable", None)
+                if not callable(update_table):
+                    update_error = "设计表不支持 UpdateTable"
+                else:
+                    updated = update_table(self._SW_UPDATE_DESIGN_TABLE_ALL, True)
+                    if updated is False or updated == 0:
+                        update_error = "UpdateTable(All) 返回 False"
+                    else:
+                        logger.info("[SW-DesignTable] UpdateTable(All) 完成")
+            except Exception as e:
+                update_error = str(e)
+        if update_error:
+            logger.warning(
+                "[SW-DesignTable] UpdateTable 刷新异常，改以模型构型集合校验为准: %s",
+                update_error,
+            )
 
         model_configs = self._get_configuration_names(doc)
         if model_configs is None:
@@ -1074,9 +1159,10 @@ class SWExecutor:
                 ", ".join(sorted(extra)[:20]),
             )
         if missing:
+            detail = f"；UpdateTable: {update_error}" if update_error else ""
             self.last_error = (
                 "[SW-DesignTable] 设计表未同步，模型缺少 Excel 中的构型 "
-                f"{len(missing)} 个: {', '.join(sorted(missing)[:20])}"
+                f"{len(missing)} 个: {', '.join(sorted(missing)[:20])}{detail}"
             )
             logger.error(self.last_error)
             return False
