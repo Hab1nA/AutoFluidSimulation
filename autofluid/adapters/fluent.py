@@ -102,15 +102,37 @@ class _FluentBase:
         if progress_file:
             monitor = threading.Thread(target=_progress_monitor, args=(ctx, progress_file, stop_monitor), daemon=True)
             monitor.start()
+        import queue as queue_mod
+        lines: queue_mod.Queue[str | None] = queue_mod.Queue()
+        def _reader(stream: Any) -> None:
+            try:
+                if stream is not None:
+                    for raw in stream:
+                        lines.put(raw)
+            finally:
+                lines.put(None)
+        reader = threading.Thread(target=_reader, args=(process.stdout,), daemon=True)
+        reader.start()
         tail: deque[str] = deque(maxlen=40)
         try:
-            if process.stdout is not None:
-                for raw_line in process.stdout:
-                    line = raw_line.rstrip("\r\n")
-                    if line:
-                        tail.append(line)
-                        ctx.log("stdout", line)
-            returncode = process.wait()
+            while True:
+                try:
+                    raw_line = lines.get(timeout=0.5)
+                except queue_mod.Empty:
+                    if process.poll() is not None:
+                        try:
+                            raw_line = lines.get(timeout=0.2)
+                        except queue_mod.Empty:
+                            break
+                    else:
+                        continue
+                if raw_line is None:
+                    break
+                line = raw_line.rstrip("\r\n")
+                if line:
+                    tail.append(line)
+                    ctx.log("stdout", line)
+            returncode = process.wait() if process.poll() is None else int(process.returncode or 0)
         finally:
             stop_monitor.set()
             if monitor is not None:
@@ -174,6 +196,11 @@ class FluentSolverExecutor(_FluentBase):
         progress_file = _join(flag_dir, f"solver_progress_{config_id}.json")
         solver_flag = _join(flag_dir, f"solver_done_{config_id}.txt")
         postprocess_flag = _join(flag_dir, f"postprocess_done_{config_id}.txt")
+        for ext in (".cas.h5", ".dat.h5"):
+            try:
+                os.remove(_join(result_dir, f"model_gen4_{config_id}{ext}"))
+            except OSError:
+                pass
         try:
             os.remove(progress_file)
         except OSError:
@@ -199,6 +226,11 @@ class FluentPostprocessExecutor(_FluentBase):
         exit_ratio = options.get("exit_to_throat_area_ratio", options.get("postprocess_exit_to_throat_area_ratio", 7.427276607))
         cstar_reference = options.get("cstar_reference", options.get("postprocess_cstar_reference", 1830.4))
         command = _command(conda_exe, conda_env, _join(scripts_dir, "batch_postprocess_gen4.py"), config_id, "--fluent-path", fluent_path, "--case-dir", result_dir, "--post-journal-path", _join(scripts_dir, "solver_post_gen4.jou"), "--extra-post-journal-path", _join(scripts_dir, "postprocess_extra_gen4.jou"), "--postprocess-output-dir", postprocess_output_dir, "--metrics-script", _join(scripts_dir, "postprocess_metrics_gen4.py"), "--compute-metrics-script", _join(scripts_dir, "compute_metrics_gen4.py"), "--metrics-output-dir", postprocess_metrics_dir, "--metrics-exit-to-throat-area-ratio", str(exit_ratio), "--metrics-cstar-reference", str(cstar_reference), "--flag-file", _join(flag_dir, f"postprocess_done_{config_id}.txt"), "--anim-dir", postprocess_animation_dir, "--working-dir", working_dir, "--working-dir-t", working_dir_t, "--working-dir-v", working_dir_v)
-        return self._run_process(ctx, command, cwd=working_dir)
+        metrics_run_dir = _join(postprocess_metrics_dir, f"model_gen4_{config_id}", "run")
+        ctx.add_kill_hook(lambda: _kill_fluent_processes(metrics_run_dir))
+        try:
+            return self._run_process(ctx, command, cwd=working_dir)
+        finally:
+            _kill_fluent_processes(metrics_run_dir)
 def _unused(_value: Any) -> None:  # pragma: no cover - typing helper
     return None

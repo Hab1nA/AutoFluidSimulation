@@ -215,12 +215,20 @@ class AgentClient:
             logger.debug("忽略未知消息类型: %s", msg_type)
     async def _start_job(self, payload: dict[str, Any]) -> None:
         job_id = str(payload.get("job_id") or "")
-        if not job_id or job_id in self._running:
+        if not job_id:
             return
-        stage = payload.get("stage") or {}
-        config_key = str(payload.get("config_key") or "")
         attempt_no = int(payload.get("attempt_no") or 0)
         generation = int(payload.get("generation") or 0)
+        running = self._running.get(job_id)
+        if running is not None:
+            if running.ctx.attempt_no == attempt_no and running.ctx.generation == generation:
+                return
+            running.cancel_requested = True
+            running.ctx.cancel_event.set()
+            running.ctx.kill_processes()
+            self._running.pop(job_id, None)
+        stage = payload.get("stage") or {}
+        config_key = str(payload.get("config_key") or "")
         ctx = JobContext(job_id=job_id, attempt_no=attempt_no, generation=generation, config_key=config_key, config_params=dict(payload.get("config_params") or {}), stage_name=str(stage.get("name") or ""), executor=str(stage.get("executor") or ""), stage_params=dict(stage.get("params") or {}), worker_params=dict(self._worker_params), paths=dict(self._worker_paths), inputs=list(payload.get("inputs") or []), expected_outputs=dict(payload.get("expected_outputs") or {}), output_templates=dict(payload.get("output_templates") or {}), timeout_seconds=float(payload.get("timeout_seconds") or 3600.0), blob_outputs=[str(kind) for kind in (payload.get("blob_outputs") or stage.get("blob_outputs") or [])], cancel_event=threading.Event())
         ctx.log = lambda stream, text: self._emit({"type": "log", "job_id": job_id, "attempt_no": attempt_no, "generation": generation, "stream": stream, "chunk": text})
         ctx.progress = lambda fraction, text: self._emit({"type": "progress", "job_id": job_id, "attempt_no": attempt_no, "generation": generation, "fraction": fraction, "text": text})
