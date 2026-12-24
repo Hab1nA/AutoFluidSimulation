@@ -51,6 +51,7 @@ python -m autofluid migrate-legacy data/pipeline_state_<fingerprint>.db
 - 无 SSH 隧道/反向隧道 watchdog/`schtasks`/flag 文件；`ssh` 仅一次性部署/脚本拷贝。
 - daemon 重启：SQLite 持久化状态与租约，自动回收过期租约并重新派发；worker 断线立即将其 running 任务回退 pending；agent 断线终止本地子进程，重连重新领取，旧 attempt 结果按 `attempt_no`/`generation` 丢弃。
 - 日志：daemon `logs/autofluid/daemon.log`；任务日志经 SSE `/api/v1/events` 与 `/api/v1/logs` 查询；TUI `export` 导出 `logs/local/exports/`；审计事件在 `state.db` 的 `events` 表。
+- 并发 Fluent：每个作业使用独立工作目录（`paths.working_dir/<stage>_<config>_a<attempt>`）；取消/失败/断线时 adapter 按 `cleanup-fluent-*.bat`/`fluent-*.trn` 中的 PID 清理 Fluent 进程树。
 
 ## 7. 备份与恢复
 - 备份：`autofluid_config.toml`（生产 `/etc/autofluid/config.toml`）、WAL checkpoint 后的 `data_dir/state.db` 与 `blobs/`。
