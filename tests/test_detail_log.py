@@ -532,54 +532,6 @@ def test_install_broadcast_handler_recovers_existing_root_handler():
 # 测试 5: IPC 日志传输集成测试
 # ============================================================================
 
-def test_ipc_log_transmission():
-    """测试通过 IPC 传输日志条目。"""
-    from ipc.protocol import create_request, serialize, deserialize, CMD_GET_LOG_ENTRIES
-
-    handler = LogBroadcastHandler(capacity=100)
-    test_logger = logging.getLogger("test.ipc.log")
-    test_logger.addHandler(handler)
-    test_logger.setLevel(logging.DEBUG)
-
-    test_logger.info("IPC测试消息1")
-    test_logger.error("IPC测试消息2")
-
-    result = handler.get_entries(since_id=0, limit=10)
-    entries = result["entries"]
-    assert len(entries) == 2
-
-    request = create_request(CMD_GET_LOG_ENTRIES, {
-        "since_id": 0,
-        "limit": 10,
-    })
-    serialized = serialize(request)
-    deserialized = deserialize(serialized)
-    assert deserialized is not None
-    assert deserialized["command"] == CMD_GET_LOG_ENTRIES
-    assert deserialized["params"]["since_id"] == 0
-    assert deserialized["params"]["limit"] == 10
-
-    test_logger.removeHandler(handler)
-    print("  ✅ IPC 日志传输协议正确")
-
-
-def test_ipc_log_transmission_with_filter():
-    """测试带过滤条件的 IPC 日志请求序列化。"""
-    from ipc.protocol import create_request, serialize, deserialize, CMD_GET_LOG_ENTRIES
-
-    request = create_request(CMD_GET_LOG_ENTRIES, {
-        "since_id": 5,
-        "limit": 20,
-        "level_filter": "ERROR",
-        "source_filter": "remote_ps",
-    })
-    serialized = serialize(request)
-    deserialized = deserialize(serialized)
-    assert deserialized["params"]["level_filter"] == "ERROR"
-    assert deserialized["params"]["source_filter"] == "remote_ps"
-    print("  ✅ IPC 日志过滤参数序列化正确")
-
-
 # ============================================================================
 # 测试 6: 日志导出功能模拟
 # ============================================================================
@@ -1576,8 +1528,6 @@ def main():
         ("全局安装handler", test_install_broadcast_handler),
         ("全局安装handler: 忽略未注册logger", test_installed_broadcast_handler_ignores_unregistered_logger),
         ("全局安装幂等性", test_install_broadcast_handler_idempotent),
-        ("IPC日志传输", test_ipc_log_transmission),
-        ("IPC日志过滤参数", test_ipc_log_transmission_with_filter),
         ("日志导出", test_log_export),
         ("带过滤日志导出", test_log_export_with_filter),
         ("边界: since_id超出", test_handler_since_id_exceeds_buffer),

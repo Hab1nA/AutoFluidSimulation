@@ -9,7 +9,7 @@
     .venv\\Scripts\\python.exe scripts\\verify_sw_design_table.py --update
     .venv\\Scripts\\python.exe scripts\\verify_sw_design_table.py --model <副本.SLDPRT> --excel <表.xlsx>
 
-默认使用 autofluid_config.toml 的 local_paths.sw_model / local_paths.excel。
+默认从 autofluid_config.toml 的 spica worker paths 读取 sw_model / excel。
 脚本会修改 SolidWorks 的“过期链接设计表更新”首选项，并在结束时恢复。
 """
 from __future__ import annotations
@@ -26,8 +26,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from engine.config import LOCAL_PATHS  # noqa: E402
 from utils.excel_reader import read_model_configs  # noqa: E402
+
+
+def _default_sw_paths() -> tuple[str, str]:
+    """从 daemon 单一配置的 spica worker 路径中读取默认模型和 Excel。"""
+    try:
+        from autofluid.core.config import load_config
+
+        config = load_config()
+        for worker in config.workers:
+            if "sw_model" in worker.paths or "excel" in worker.paths:
+                return worker.paths.get("sw_model", ""), worker.paths.get("excel", "")
+    except Exception as exc:
+        print(f"[警告] 读取 autofluid_config.toml 失败: {exc}", file=sys.stderr)
+    return "", ""
 
 _SW_PREF_UPDATE_OUT_OF_DATE_LINKED_DESIGN_TABLE = 214
 _SW_UPDATE_DESIGN_TABLE_MODEL = 1
@@ -61,8 +74,9 @@ def _config_names(doc) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify SolidWorks linked design table refresh")
-    parser.add_argument("--model", default=str(LOCAL_PATHS.get("sw_model") or ""))
-    parser.add_argument("--excel", default=str(LOCAL_PATHS.get("excel") or ""))
+    default_model, default_excel = _default_sw_paths()
+    parser.add_argument("--model", default=default_model)
+    parser.add_argument("--excel", default=default_excel)
     parser.add_argument("--update", action="store_true", help="调用 UpdateTable(All) 后再比较")
     parser.add_argument("--visible", action="store_true", help="显示 SolidWorks 窗口")
     parser.add_argument(

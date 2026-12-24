@@ -62,7 +62,7 @@ def print_rust_tui_not_found_help(project_dir: str) -> None:
         print("检测到 autofluid-tui/Cargo.toml 存在，源码完整但尚未编译。", file=sys.stderr)
         print("请执行以下任一命令进行编译：", file=sys.stderr)
         print("  1. cd autofluid-tui && cargo build --release", file=sys.stderr)
-        print("  2. 运行 rebuild_tui.bat（Windows 一键构建脚本）", file=sys.stderr)
+        print("  2. 运行仓库根目录的 rebuild.bat（Windows 一键构建脚本）", file=sys.stderr)
     else:
         print(file=sys.stderr)
         print("未检测到 autofluid-tui/Cargo.toml，Rust TUI 源码可能缺失。", file=sys.stderr)

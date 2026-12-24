@@ -1,0 +1,20 @@
+[Unit]
+Description=AutoFluid daemon (control plane API + orchestrator)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/autofluid
+EnvironmentFile=-/etc/autofluid/daemon.env
+ExecStart=/opt/autofluid/.venv/bin/python -m autofluid serve --config /etc/autofluid/config.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+# 只停止本服务 cgroup 内的进程，不误杀宿主上的其他作业
+KillMode=control-group
+StandardOutput=append:/var/log/autofluid/daemon.out
+StandardError=append:/var/log/autofluid/daemon.out
+
+[Install]
+WantedBy=multi-user.target

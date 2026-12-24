@@ -24,15 +24,14 @@ agent: "agent"
 
 仅限以下 Python 文件：
 
-- `engine/` — 调度引擎（daemon、scheduler、task_runner、state_manager、config 等）
-- `executor/` — 任务执行器（remote_executor、sw_executor、spaceclaim_transit、cleaner）
-- `ipc/` — IPC 服务端（protocol、server）
-- `utils/` — 工具模块（ssh_client、logger、process_utils、excel_reader、tui_launcher）
+- `autofluid/` — 控制面（core/store/orchestrator/api/agent/adapters/cli）
+- `executor/` — 领域适配器（sw_executor、spaceclaim_transit、remote_scripts）
+- `engine/` — 保留领域模块（sc_process_pool、config 默认值）
+- `utils/` — 工具模块（logger、process_utils、excel_reader、tui_launcher、log_paths）
 - `tests/` — 测试文件
-- `main.py`、`start_client.py`、`start_daemon.py` — 入口脚本
-- `executor/remote_scripts/` — 远程执行脚本（Python 部分）
+- `main.py`、`start_client.py`、`start_daemon.py`、`scripts/verify_sw_design_table.py` — 入口/验证脚本
 
-**重点审查**：`executor/remote_executor.py` 及相关远程执行代码，确保其逻辑与项目其他代码风格一致、衔接良好，不重复造轮子，充分利用已有的通用模块（如 `utils/ssh_client.py`、`utils/process_utils.py` 等）。
+**重点审查**：状态迁移是否只经 `SQLiteStore.transition/lease_job`；租约/attempt/generation 防护；产物校验；配置单源（不得新增第二份 TOML/env 业务覆盖）；异常是否被静默吞掉或泄漏到 agent 协议之外。
 
 ## 【审查流程】
 
@@ -46,7 +45,7 @@ agent: "agent"
 - **潜在功能性问题**：逻辑错误、竞态条件、资源泄漏、`subprocess.Popen` 不可序列化等
 - **接口匹配度**：Python 模块间的接口是否一致、参数是否匹配
 - **依赖关系合理性**：模块间依赖是否合理、是否复用了已有通用模块
-- **远程执行重点**：`remote_executor.py` 的 SSH/SFTP 逻辑、超时处理、断线重连、与 `utils/ssh_client.py` 的复用关系
+- **Agent/协议重点**：消息 schema、心跳续租、取消/超时与旧 attempt 结果丢弃、blob 校验、子进程树终止
 
 ### 第 2 步：迭代修复循环
 

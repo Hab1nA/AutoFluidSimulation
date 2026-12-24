@@ -1,0 +1,12 @@
+# Worker agent 引导配置示例（业务路径由 daemon 在 register_ack 中下发）
+# 放置位置建议：spica -> C:\ProgramData\AutoFluid\agent.toml
+#               ocar  -> C:\ProgramData\AutoFluid\agent.toml
+# 启动：autofluid agent --config C:\ProgramData\AutoFluid\agent.toml
+
+[agent]
+agent_id = "spica"
+daemon_url = "http://violet:8787"
+# token 建议用环境变量 AUTOFLUID_AGENT_TOKEN 或 AUTOFLUID_AGENT_TOKEN_<ID> 注入
+token = ""
+# capabilities 与 daemon 配置中的 workers.capabilities 保持一致；留空时上报本机已装执行器
+capabilities = ["solidworks", "spaceclaim"]

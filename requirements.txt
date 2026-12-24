@@ -1,27 +1,29 @@
 # ===========================================================================
-# 液氧甲烷火箭发动机仿真总控程序 - 运行时依赖
-# ===========================================================================
-# 安装方式：
-#   pip install -r requirements.txt
-#
-# 开发环境请额外安装：
-#   pip install -r requirements-dev.txt
+# AutoFluid 控制面与领域适配器运行时依赖
 # ===========================================================================
 
 # ---- 数据处理 ----
-openpyxl>=3.1.0          # Excel 读写（读取 model_gen4.xlsx）
+openpyxl>=3.1.0          # Excel 参数表读取
 
 # ---- 配置管理 ----
-toml>=0.10.0             # TOML 配置文件读写 (Python < 3.11)
+tomli-w>=1.0.0           # TOML 配置写回（daemon PUT /config）
+toml>=0.10.0             # Python < 3.11 的 TOML 解析回退
 
-# ---- 环境变量管理 ----
-python-dotenv>=1.0.0     # .env 文件加载
+# ---- 配置校验 ----
+pydantic>=2.0.0          # 单源配置 schema（autofluid/core/config.py）
+
+# ---- Daemon API / SSE / Agent WebSocket ----
+fastapi>=0.110.0
+uvicorn>=0.29.0
+websockets>=12.0
+httpx>=0.27.0
 
 # ---- Windows COM 自动化 ----
-pywin32>=305             # SolidWorks COM 接口
+pywin32>=305             # SolidWorks COM 接口（仅 spica 需要）
 
-# ---- SSH 远程连接 ----
-paramiko>=3.0.0          # SSH/SFTP 客户端（远程工作站通信）
+# ---- 旧领域脚本兼容（保留资产） ----
+python-dotenv>=1.0.0     # 旧 utils 模块仍可能加载 .env
+paramiko>=3.0.0          # 仅部署辅助脚本可能使用，运行时控制面不再依赖 SSH
 
-# ---- 数据库 (Python 内置，无需安装) ----
+# ---- 数据库 ----
 # sqlite3 - Python 标准库自带

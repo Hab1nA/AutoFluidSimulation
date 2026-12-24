@@ -22,8 +22,8 @@ SPACECLAIM_TRANSIT_SOURCE = (
 )
 DEPLOY_SCRIPT_SOURCE = (
     Path(__file__).resolve().parents[1]
-    / "scripts"
-    / "deploy_linux_server.sh"
+    / "deploy"
+    / "autofluidd.service"
 )
 
 
@@ -206,16 +206,6 @@ def test_linux_daemon_unit_declares_lifecycle_boundaries() -> None:
     assert "TimeoutStopSec=30" in source
     assert "Restart=on-failure" in source
     assert "RestartSec=5" in source
-
-
-def test_daemon_service_logs_use_structured_service_paths() -> None:
-    source = (Path(__file__).resolve().parents[1] / "engine" / "daemon.py").read_text(
-        encoding="utf-8"
-    )
-
-    assert "service_log_file" in source
-    assert 'service_log_file("alert-watcher", "alert_watcher.log")' in source
-    assert 'service_log_file("local-worker", "local_worker_autostart.log")' in source
 
 
 def test_spaceclaim_transit_uses_passed_scdoc_name() -> None:

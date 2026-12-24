@@ -10,10 +10,10 @@ from __future__ import annotations
   而是附加 _BufferHandler 将日志缓冲到内存。init_session() 被调用后，
   缓冲的日志回写到文件，确保测试脚本等非会话场景不会产生散落的日志文件。
 
-新增功能：
-- LogEntry 数据类：结构化日志条目，支持 IPC 传输
+结构化日志辅助：
+- LogEntry 数据类：结构化日志条目
 - LogBroadcastHandler：将日志记录存入线程安全环形缓冲区，
-  供 TUI 客户端通过 IPC 增量拉取，实现详细日志实时展示。
+  供前端/诊断工具增量拉取日志。
 """
 import collections
 import itertools

@@ -18,18 +18,17 @@ agent: "agent"
 | 需读取的文件 | 目的 |
 |-------------|------|
 | `README.md` | 项目架构总览、模块列表 |
-| `engine/daemon.py` | Daemon 实际结构 |
-| `engine/scheduler/` 目录下所有 `.py` | 调度器实际实现 |
-| `engine/task_runner.py` | 任务执行器实现 |
-| `engine/state_manager.py` | 状态管理实现 |
+| `autofluid/core/config.py` | 单源配置 schema |
+| `autofluid/core/models.py` | 状态机与迁移表 |
+| `autofluid/orchestrator/orchestrator.py` | 调度/租约/产物校验 |
+| `autofluid/store/database.py` | SQLite schema 与存储 |
+| `autofluid/api/server.py` | REST/SSE/WS API |
+| `autofluid/agent/agent.py` | worker agent |
 | `engine/sc_process_pool.py` | SC 进程池实现 |
-| `engine/file_monitor.py` | 文件监控实现 |
-| `ipc/protocol.py` | IPC 协议定义 |
-| `ipc/server.py` | IPC 服务端实现 |
-| `autofluid-tui/src/main.rs` | TUI 入口 |
-| `autofluid-tui/src/state/` 目录 | TUI 状态管理 |
-| `autofluid-tui/src/ipc/` 目录 | TUI IPC 客户端 |
-| `autofluid-tui/src/ui/` 目录 | TUI UI 实现 |
+| `autofluid-tui/src/api.rs` | TUI API 客户端 |
+| `autofluid-tui/src/app.rs` | TUI 主循环 |
+| `autofluid-tui/src/state.rs` | TUI 状态管理 |
+| `autofluid-tui/src/ui.rs` | TUI UI 实现 |
 | `bridge/SpaceClaimBridge/Program.cs` | C# Bridge 实现 |
 | `autofluid_config.toml` | 当前配置字段 |
 

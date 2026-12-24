@@ -26,11 +26,11 @@ agent: "agent"
 | **Rust 依赖** | `Cargo.toml` 中的 crate 及版本 | `autofluid-tui/Cargo.toml` |
 | **C# 目标框架** | `.csproj` 或编译脚本中的 .NET 版本 | `bridge/SpaceClaimBridge/*.csproj`, `compile.bat` |
 | **项目结构** | 实际目录/文件是否与 README 描述一致 | 全项目目录树 |
-| **架构描述** | 组件职责、数据流、端口号是否准确 | `engine/`, `ipc/`, `executor/` 源码 |
-| **配置体系** | TOML 字段数量、分类是否与代码一致 | `autofluid_config.toml`, `engine/config.py` |
-| **TUI 特性** | ratatui 功能、设置页面分类数/字段数 | `autofluid-tui/src/` |
-| **IPC 协议** | 命令集、端口、消息格式 | `ipc/protocol.py`, `ipc/server.py` |
-| **流水线阶段** | 各阶段执行器的实际行为和依赖 | `executor/*.py`, `engine/task_runner.py` |
+| **架构描述** | 组件职责、数据流、端口号是否准确 | `autofluid/` 源码、`deploy/` |
+| **配置体系** | TOML 字段是否与 schema 一致 | `autofluid_config.toml`, `autofluid/core/config.py` |
+| **TUI 特性** | 表格/日志/设置/命令栏功能 | `autofluid-tui/src/` |
+| **API/协议** | REST/SSE/WS 端点、端口、消息格式 | `autofluid/api/server.py`, `autofluid/agent/agent.py` |
+| **流水线阶段** | 阶段执行器行为、输入输出模板 | `autofluid_config.toml`, `autofluid/adapters/` |
 | **测试覆盖** | 测试文件数量和覆盖范围 | `tests/` 目录 |
 | **构建脚本** | `rebuild.bat`、`compile.bat` 等的最新内容 | 根目录和 bridge 下的 `.bat` 文件 |
 
@@ -75,7 +75,7 @@ agent: "agent"
 
 | 文件 | 位置 | 格式 |
 |------|------|------|
-| `README.md` | 标题行 `Pipeline Daemon Engine vX.Y.Z` | `vX.Y.Z` |
+| `README.md` | 标题行 `Pipeline Control Plane vX.Y.Z` | `vX.Y.Z` |
 | `README.md` | 底部版本标记 `版本: vX.Y.Z` | `vX.Y.Z` |
 | `autofluid-tui/Cargo.toml` | `version = "X.Y.Z"` | `X.Y.Z`（无 v 前缀） |
 

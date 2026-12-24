@@ -61,23 +61,28 @@ Python, Rust, and C# files.
 
 ## Architecture Snapshot
 
-Target control-plane architecture and migration plan (single source of truth
-for redesign work): `docs/architecture-redesign.md`. The notes below describe
-the current implementation until the cutover completes.
+Control-plane architecture (implemented in v4.0.0, single source of truth):
+`docs/architecture-redesign.md`; deployment guide: `deploy/README.md`.
 
 Main layers:
 
-- Python daemon and executors: `engine/`, `executor/`, `ipc/`, `utils/`
-- Rust TUI client: `autofluid-tui/`
-- C# SpaceClaim bridge: `bridge/SpaceClaimBridge/`
+- Control plane (Python asyncio): `autofluid/` (`core/`, `store/`, `orchestrator/`,
+  `api/`, `agent/`, `adapters/`, `cli.py`).
+- Preserved domain adapters: `executor/sw_executor.py`, `engine/sc_process_pool.py`,
+  `executor/spaceclaim_transit.py`, `executor/remote_scripts/`, `bridge/SpaceClaimBridge/`,
+  `utils/excel_reader.py`, `utils/logger.py`.
+- Rust TUI client (pure HTTP + SSE): `autofluid-tui/`.
 
 Shared contracts:
 
-- Python daemon exposes JSON-over-TCP IPC on port `9527`.
-- Rust TUI polls IPC asynchronously with `tokio` and renders with `ratatui`.
-- Python launches the SpaceClaim bridge through subprocesses.
-- `autofluid_config.toml` is shared by Python config loading and the Rust TUI;
-  shared fields must stay aligned and use `snake_case`.
+- Daemon API: FastAPI under `/api/v1` (REST + SSE `/events` + `/blobs/{sha256}` +
+  agent WebSocket `/agent/v1`); default listen `127.0.0.1:8787` (config `[daemon].listen`).
+- `autofluid_config.toml` is the single config source, parsed only by
+  `autofluid/core/config.py`; workers/agents receive paths/params via `register_ack`.
+- `agent` auth uses per-worker tokens (`AUTOFLUID_AGENT_TOKEN_<ID>` or config); HTTP
+  uses `Authorization: Bearer`.
+- Job lifecycle: `pending/running/succeeded/failed/cancelled` with the transition table
+  in `autofluid/core/models.py`; only `SQLiteStore`/:class:`Orchestrator` may write status.
 - C# `ExitCode` changes must stay compatible with Python `SCProcessPool`.
 
 ## Quality Gates

@@ -1,9 +1,9 @@
 # AutoFluid 架构重塑方案：控制面重构
 
-> 状态：目标方案，待实施<br>
+> 状态：已实施（v4.0.0，2026-12-24；实施记录见 §16）<br>
 > 日期：2026-12-24<br>
-> 适用范围：`engine/`、`ipc/`、`executor/`、`utils/`、`tools/`、`autofluid-tui/`、`scripts/`<br>
-> 关联文档：`docs/code-style-guide.md`、`docs/Fluent仿真数据采集与五项研究指标计算报告.md`
+> 适用范围：`autofluid/`、`engine/`、`executor/`、`utils/`、`autofluid-tui/`、`deploy/`、`scripts/`<br>
+> 关联文档：`docs/code-style-guide.md`、`docs/Fluent仿真数据采集与五项研究指标计算报告.md`、`README.md`、`deploy/README.md`
 
 ---
 
@@ -256,7 +256,9 @@ CREATE TABLE jobs (
   generation INTEGER NOT NULL DEFAULT 0,
   lease_owner TEXT,
   lease_expires_at REAL,
+  available_at REAL NOT NULL DEFAULT 0, -- 重试退避后的可派发时间
   error TEXT NOT NULL DEFAULT '',
+  result_json TEXT NOT NULL DEFAULT '{}',
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
   UNIQUE (run_id, config_key, stage)
@@ -271,7 +273,9 @@ CREATE TABLE attempts (
   finished_at REAL,
   exit_code INTEGER,
   error TEXT NOT NULL DEFAULT '',
-  result_json TEXT NOT NULL DEFAULT '{}'
+  expected_json TEXT NOT NULL DEFAULT '{}', -- 派发时渲染的期望产物
+  result_json TEXT NOT NULL DEFAULT '{}',
+  UNIQUE (job_id, attempt_no)
 );
 
 CREATE TABLE artifacts (
@@ -279,7 +283,8 @@ CREATE TABLE artifacts (
   job_id TEXT NOT NULL,
   attempt_no INTEGER NOT NULL,
   kind TEXT NOT NULL,
-  location TEXT NOT NULL,               -- agent://ocar/D:/... 或 blob://sha256/...
+  name TEXT NOT NULL DEFAULT '',        -- 后续阶段 input 模板的 {artifact_name}
+  location TEXT NOT NULL,               -- agent://ocar/D:/... 或 blob://sha256
   size INTEGER NOT NULL,
   sha256 TEXT NOT NULL,
   created_at REAL NOT NULL
@@ -304,7 +309,16 @@ CREATE TABLE events (
   to_status TEXT,
   payload TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE engine_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL                  -- engine_status: idle | running | paused
+);
 ```
+
+索引：`jobs(run_id,status)`、`jobs(lease_owner)`、`attempts(job_id)`、
+`artifacts(job_id)`、`events(type,event_id)`，以及部分唯一索引
+`idx_one_open_attempt ON attempts(job_id) WHERE finished_at IS NULL`。
 
 只允许单写连接（daemon 内部串行化写入）；WAL 供 TUI/CLI 只读查询。
 `events` 表既做审计也是 SSE 断线重放的来源。
@@ -313,7 +327,7 @@ CREATE TABLE events (
 
 - daemon 派发：`status pending → running`，写 `lease_owner/lease_expires_at`，
   经 WS 发送 `assign`。
-- agent 每 10s 心跳；daemon 续租（TTL 30s）。
+- agent 每 10s 心跳；daemon 续租（默认 `heartbeat_interval_seconds=10`、`lease_ttl_seconds=45`）。
 - 租约过期或 WS 断开：job 回 `pending`，`attempt_no` 保留在 attempts 历史中；
   重新派发产生新 attempt。
 - worker 重连后先收到 `cancel`（若有）或新的 `assign`；旧结果按
@@ -416,25 +430,30 @@ timeout_seconds = 14400
 
 ### 5.2 传输与鉴权
 
-- `wss://<daemon>:<port>/agent/v1`，在 Tailscale 私网内运行。
-- 鉴权：每 worker 独立 token（daemon 配置/环境变量）；握手时校验。
-- 消息：JSON-RPC 风格帧；日志块可批量压缩。二进制产物走 HTTP blob 接口。
+- 实现采用 `ws://<daemon>:<port>/agent/v1`（blob 走同端口 `http://`），在 Tailscale 私网内运行
+  （链路已由 WireGuard 加密）；如需要 TLS，可在 uvicorn 前挂反向代理并改用 `wss://`/`https://`。
+- 鉴权：每 worker 独立 token（`AUTOFLUID_AGENT_TOKEN_<ID>` 或配置）；register 握手与 blob 请求时校验。
+- 消息：JSON 对象帧；日志按行上报（SSE 推送给客户端）。二进制产物走 HTTP blob 接口。
 
 ### 5.3 消息集
 
 | 方向 | 消息 | 关键字段 |
 |---|---|---|
-| agent → daemon | `register` | agent_id, hostname, version, capabilities |
-| daemon → agent | `register_ack` | worker 配置（路径、并发上限、日志级别） |
-| agent → daemon | `heartbeat` | 当前 job_id（如有）、负载 |
-| daemon → agent | `assign` | job_id, attempt_no, generation, stage, executor, config, params, inputs, expected_outputs, timeout |
-| agent → daemon | `started` | job_id, attempt_no |
-| agent → daemon | `progress` | job_id, fraction/text（节流，≤1Hz） |
-| agent → daemon | `log` | job_id, stream, chunk（批量） |
-| agent → daemon | `result` | job_id, attempt_no, generation, status, exit_code, error, artifacts[] |
+| agent → daemon | `register` | agent_id, hostname, version, capabilities, token, active_jobs |
+| daemon → agent | `register_ack` | worker{id, paths, params, max_jobs, resources, capabilities}, heartbeat_interval_seconds, lease_ttl_seconds |
+| agent → daemon | `heartbeat` | active_jobs[] |
+| daemon → agent | `assign` | job_id, attempt_no, generation, run_id, config_key, config_params, stage{name,executor,params,blob_outputs}, inputs[{kind,source,sha256,target,name}], expected_outputs{kind:path}, output_templates{kind:template}, blob_outputs[], timeout_seconds |
+| agent → daemon | `started` | job_id, attempt_no, generation |
+| agent → daemon | `progress` | job_id, attempt_no, generation, fraction, text（≤1Hz） |
+| agent → daemon | `log` | job_id, attempt_no, generation, stream, chunk |
+| agent → daemon | `result` | job_id, attempt_no, generation, status, exit_code, error, artifacts[{kind,name,location,size,sha256}] |
 | daemon → agent | `cancel` | job_id, reason |
-| daemon → agent | `config_update` | 更新后的 worker 配置 |
+| daemon → agent | `config_update` | 同 `register_ack.worker` + 心跳/租约参数 |
 | 双向 | `ping`/`pong` | — |
+
+注册时 `active_jobs` 用于 daemon 重启后的对账：仍在 agent 上运行的 job 保留租约，
+其余 `running` job 立即回退 `pending`。daemon 还记录 `job.started`、`job.retry_scheduled`、
+`job.result_rejected` 等审计事件。
 
 agent 本地不做重试决策；除进程崩溃/超时终止外，失败原样上报，由 daemon 按策略重试。
 
@@ -447,14 +466,17 @@ agent 本地不做重试决策；除进程崩溃/超时终止外，失败原样�
 - 策略：spica 的 SW/SC 产物和 ocar 的大型 Fluent 结果默认 `in_place`
   （只登记路径/大小/hash，不搬数据）；SCDOC 等跨节点输入走 blob。
   transfer 阶段从"固定阶段"变为"daemon 确保目标 agent 所需输入已就位"。
-- 成功判定：daemon 校验 `expected_outputs` 对应的 manifest（存在、非空、
-  hash 匹配、大小稳定）；不匹配则 `failed`，不再有 `UNKNOWN_REMOTE`。
+- 成功判定：daemon 校验上报的 artifacts 覆盖全部 `expected_outputs` kind：
+  - `in_place`（`agent://<worker>/<path>`）：路径模板匹配、size>0、sha256 格式合法（由 agent 计算上报）；
+  - `blob`：location 必须为 `blob://<sha256>`，daemon 重新计算/校验 blob sha256 与大小并持久化。
+  缺失或不匹配直接 `failed`，不再有 `UNKNOWN_REMOTE`。
 
 ### 5.5 本地阶段的特殊约束
 
-- SW COM 必须在交互式桌面会话运行：agent 以服务方式运行时，SW/SC 适配器
-  通过既有的 COM 启动逻辑拉起进程；如遇会话 0 限制，agent 可提供
-  `interactive` 启动模式（计划任务仅作为 agent 内部实现细节，不再是对外协议）。
+- SW COM 必须在交互式桌面会话运行：部署侧通过用户登录计划任务
+  （`deploy/install_agent_task.ps1`，仅用于 spica 启动 agent）让 agent 运行在桌面会话；
+  ocar 可用 NSSM Windows 服务（`deploy/install_agent_service.ps1`）或同样计划任务。
+  控制面不再使用 `schtasks` 派发/轮询远程任务。
 - 单槽位/资源约束：worker 配置 `max_jobs` 与阶段 `resources`（如
   `cores`/`slots`）由 daemon 匹配；替代 `sc_max_slots` 和强制 1 槽位的特殊代码。
 - 暂停/取消在本地表现为：不再接收新 `assign`；`cancel` 触达时终止对应子进程树。
@@ -510,13 +532,18 @@ metrics_dir = "D:/xkz_1020/metrics"
 
 ### 6.2 环境变量的唯一合法用途
 
-只允许引导参数：`AUTOFLUID_CONFIG`、`AUTOFLUID_DATA_DIR`、`AUTOFLUID_LOG_DIR`、
-`AUTOFLUID_API_TOKEN`、`AUTOFLUID_AGENT_TOKEN_<id>`（或 token 文件环境变量）。
-业务参数（超时、核数、路径）不得再读环境变量；`.env` 同步逻辑删除。
+只允许引导参数：
+- daemon：`AUTOFLUID_CONFIG`、`AUTOFLUID_DATA_DIR`、`AUTOFLUID_LOG_DIR`、`AUTOFLUID_API_TOKEN`、
+  `AUTOFLUID_AGENT_TOKEN_<ID>`；
+- agent：`AUTOFLUID_AGENT_CONFIG`、`AUTOFLUID_AGENT_ID`、`AUTOFLUID_DAEMON_URL`、`AUTOFLUID_AGENT_TOKEN`；
+- TUI / CLI：`AUTOFLUID_API_URL`、`AUTOFLUID_API_TOKEN`。
+
+业务参数（超时、核数、路径）不得再读环境变量；`.env` 自动同步逻辑删除。
 
 ### 6.3 迁移与兼容
 
-- 一次性迁移脚本把旧 TOML 节/键映射到新 schema，并打印无法映射的字段。
+- 一次性迁移命令 `python -m autofluid config migrate-legacy old.toml [--output new.toml] [--dry-run]`
+  把旧 TOML 节/键映射到新 schema（`spica`/`ocar` workers + 默认 gen4 流水线），并打印未映射字段。
 - 运行时不再保留旧节名的兼容分支。
 - TUI 设置页经 `GET /api/v1/config/schema` 渲染字段与校验；
   `PUT /api/v1/config` 提交后 daemon 校验、原子落盘、热更新受影响组件。
@@ -543,19 +570,23 @@ metrics_dir = "D:/xkz_1020/metrics"
 | POST | `/api/v1/pipeline/start` | 启动/继续 |
 | POST | `/api/v1/pipeline/pause` | 停止派发新任务 |
 | POST | `/api/v1/pipeline/stop` | 取消运行中任务 |
-| POST | `/api/v1/jobs/{id}/retry` | 重试失败/取消任务 |
-| POST | `/api/v1/jobs/{id}/cancel` | 取消任务 |
+| POST | `/api/v1/jobs/{id}/retry` | 重试失败/取消任务（级联重置受影响下游） |
+| POST | `/api/v1/jobs/{id}/cancel` | 取消任务及下游 |
+| POST | `/api/v1/jobs/{id}/reset` | 重置任务及下游并递增 generation |
 | POST | `/api/v1/config/reload` | 重载配置 |
-| GET/PUT | `/api/v1/config` | 读取/更新配置（带校验） |
-| GET | `/api/v1/config/schema` | 设置页字段与校验规则 |
+| GET/PUT | `/api/v1/config` | 读取/更新配置（完整/部分对象或 `{"path","value"}`，带校验并原子写回 TOML） |
+| GET | `/api/v1/config/schema` | 设置页字段（展平 path/type/value）与 JSON schema |
 | GET | `/api/v1/workers` | agent 在线状态与能力 |
-| GET | `/api/v1/logs?since=` | 增量日志（服务端过滤） |
-| PUT/GET | `/api/v1/blobs/{sha256}` | 内容寻址产物传输 |
+| GET | `/api/v1/doctor` | daemon 自检（参数表/流水线/worker/数据目录） |
+| GET | `/api/v1/logs?since=&job_id=&limit=` | 增量任务日志（服务端过滤） |
+| GET | `/api/v1/events` | SSE 事件流，支持 `Last-Event-ID` |
+| PUT/GET | `/api/v1/blobs/{sha256}` | 内容寻址产物传输（上传校验 sha256） |
 
 ### 7.3 事件类型
 
-`job.state_changed`、`job.progress`、`job.log`、`worker.connected`、
-`worker.disconnected`、`pipeline.state_changed`、`run.completed`。
+`job.state_changed`、`job.started`、`job.progress`、`job.log`、`job.retry_scheduled`、
+`job.result_rejected`、`job.migrated`、`worker.connected`、`worker.disconnected`、
+`pipeline.state_changed`、`run.completed`、`config.reloaded`。
 日志走独立 SSE 流或节流推送，不再塞进状态轮询响应。
 
 ### 7.4 TUI 瘦身
@@ -568,9 +599,9 @@ metrics_dir = "D:/xkz_1020/metrics"
 
 ### 7.5 CLI 与自动化
 
-`autofluid` 命令基于同一 API：`status`、`start`、`pause`、`stop`、`retry`、
-`reset`、`logs`、`doctor`、`config validate`、`deploy agent`。
-CI/脚本不需要理解内部协议。
+`python -m autofluid` 命令基于同一 API/配置：`serve`、`agent`、`status`、`start`、
+`pause`、`stop`、`jobs`、`job`、`retry`、`cancel`、`reset`、`logs`、`events`、`workers`、
+`doctor`、`config validate/get/schema/set`、`migrate-legacy`。CI/脚本不需要理解内部协议。
 
 ---
 
@@ -591,8 +622,10 @@ CI/脚本不需要理解内部协议。
 ### 8.3 批次对比与追溯
 
 - `run` 级别保存流水线快照、参数表 hash、各 attempt 的退出码与产物 hash。
-- 结果收集与指标汇总消费同一 manifest，可增量下载/对比不同 run。
-- `postprocess` 指标 CSV 可直接挂到 job 产物，报告生成脚本可复用。
+- 结果收集与指标汇总消费同一 manifest；blob 产物经 `/api/v1/blobs/{sha256}` 下载/校验，
+  不同 run 可按 job detail 中的产物 hash 对比。
+- `postprocess` 指标 CSV 挂在 job 产物；默认 gen4 配置将 `metrics` 纳入 `blob_outputs`，
+  daemon 侧留存并可按 sha256 下载，报告生成脚本可复用。
 
 ### 8.4 阶段扩展方式
 
@@ -714,8 +747,9 @@ CI/脚本不需要理解内部协议。
 1. 控制面零 `time.sleep` 轮询（只保留退避/超时工具），零 `threading.Event` 广播。
 2. 所有状态变更经 `transition()`；`events` 表可完整还原每次变化。
 3. 配置只在 daemon 解析一次；Rust 侧零默认值、零校验、零 TOML 写入。
-4. `grep -r "schtasks\|flag_file\|reverse_tunnel\|worker_mgr\|daemon_mgr"` 在运行时
-   代码中无结果。
+4. 控制面实现（`autofluid/`、`autofluid-tui/`、`deploy/`、入口脚本）无 `schtasks` 远程执行、
+   无 flag 文件协议、无 `reverse_tunnel`/`worker_mgr`/`daemon_mgr`；保留的 Fluent 领域脚本内部
+   写完成标志文件只作为脚本自身行为，不构成控制面协议。
 5. 任意时刻杀掉 daemon/agent 再重启：无重复执行、无丢失、无过期结果被接受（测试覆盖）。
 6. 新阶段新增成本：1 段 TOML + 1 个 adapter 文件，不改调度器与前端。
 7. 净删除 ≥ 12,000 行（Python + Rust + 脚本），新增 ≤ 8,000 行（含测试）。
@@ -773,3 +807,50 @@ CI/脚本不需要理解内部协议。
 | TOML + env + Rust Settings | 单一 TOML schema + `/api/v1/config` |
 | TUI daemon/worker 管理 | systemd / Windows 服务 + CLI |
 | `ipc/protocol.py` 手抄常量 | OpenAPI schema |
+
+---
+
+## 16. 实施记录（2026-12-24，v4.0.0）
+
+已按本方案完成控制面重构，落地内容如下：
+
+- **新增 `autofluid/` 包（约 5.8k 行，含测试外全部实现）**：
+  `core/`（状态机、Pydantic 单源配置、schema 参数表、流水线模板与拓扑）、
+  `store/`（SQLite WAL 单写者，jobs/attempts/artifacts/workers/events/engine_state）、
+  `orchestrator/`（租约/派发/产物校验/重试/取消/重置/事件广播/blob store）、
+  `api/`（FastAPI REST + SSE + `/agent/v1` WS + `/blobs` + 鉴权）、
+  `agent/`（AgentClient、子进程监督/超时/取消、输入物化、产物上传）、
+  `adapters/`（SolidWorks / SpaceClaim / Fluent 命令构造与 legacy overlay）、
+  `migrate_legacy.py`、`cli.py`。
+- **入口**：`python -m autofluid serve|agent|...`；`main.py` / `start_daemon.py` / `start_client.py`
+  为兼容旧习惯的薄壳。
+- **Rust TUI 重写**（8 个模块约 3.2k 行）：纯 HTTP + SSE 客户端，保留状态表格、日志面板、
+  命令栏、schema 驱动设置页、鼠标交互；删除原 `worker_mgr.rs`/`daemon_mgr.rs`/`ipc/`/
+  `settings/` 等约 2.2 万行运维与配置同步代码；移除 tokio/toml/windows-sys 等依赖，
+  新增 `ureq`（纯 HTTP，无 TLS）。
+- **删除旧控制面**：`engine/daemon.py`、`engine/scheduler*`、`engine/state_manager.py`、
+  `engine/task_runner.py`、`engine/local_worker*.py`、`engine/file_monitor.py`、`engine/config_fingerprint.py`、
+  `engine/workstation_ssh_recovery.py`、`ipc/`、`executor/remote_executor.py`、`executor/cleaner.py`、
+  `executor/postprocess_paths.py`、`utils/ssh_client.py`、`utils/infrastructure.py`、`tools/`、
+  `scripts/` 下隧道/窗口/预检/SSH 诊断脚本，以及只测试旧实现细节的旧测试。
+- **保留并适配领域资产**：`executor/sw_executor.py`、`engine/sc_process_pool.py`、
+  `executor/spaceclaim_transit.py`、`bridge/SpaceClaimBridge/`、`executor/remote_scripts/*`；
+  `engine/config.py` 精简为保留领域模块的默认值与 `get_step_filename`；
+  `utils/excel_reader.py` 取消固定 4 列限制；`scripts/verify_sw_design_table.py` 默认路径改为读取新配置。
+- **新增部署资产**：`deploy/autofluidd.service`、`deploy/install_agent_service.ps1`、
+  `deploy/install_agent_task.ps1`（spica 交互式桌面会话）、`deploy/README.md`、
+  `autofluid_agent.toml.example`、`autofluid_config.toml`（新 schema，postprocess 指标走 blob）。
+- **配置迁移命令**：`python -m autofluid config migrate-legacy old.toml [--output new.toml] [--dry-run]`
+  实现 §6.3 的一次性旧 TOML → 新 schema 映射并报告未映射项。
+- **领域约束说明**：Fluent 脚本仍要求整数构型编号与 `model_gen4_*` 文件名约定；
+  SolidWorks 构型键必须与模型配置名一致；核心调度/参数表/schema 不限制列数与键类型，
+  适配器对不兼容的键给出明确失败原因。
+- **测试与质量门**：`tests/test_autofluid_*.py` 覆盖状态机、配置/参数表、存储、
+  调度/租约/断线/重启恢复/产物校验/重试退避/取消/重置/barrier、REST/SSE/blob/WS、
+  真实 uvicorn + 双 AgentClient 的跨 worker blob 端到端流程、旧库迁移、领域适配器；
+  保留领域脚本、Bridge 源检查、SW 导出与日志测试。ruff、mypy、pytest、Cargo
+  fmt/check/clippy/test 均已通过。
+- **与 §4.3/§5.3/§7.2 的实现差异已回写到本文章节**：新增 `jobs.available_at/result_json`、
+  `attempts.expected_json/result_json`、`artifacts.name`、`engine_state` 表；
+  `assign` 携带 `output_templates` 与 `blob_outputs`；新增 `/api/v1/doctor` 与
+  `POST /api/v1/jobs/{id}/reset`。

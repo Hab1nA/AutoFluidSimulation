@@ -23,16 +23,13 @@ agent: "agent"
 
 仅限 `autofluid-tui/` 目录下的所有 Rust 文件：
 
-- `src/main.rs` — 入口：tokio runtime + App 初始化
-- `src/daemon_mgr.rs` — Daemon 进程管理
-- `src/event_handler.rs` + `src/event_handler/` — 事件分发与处理
-- `src/ipc.rs` + `src/ipc/` — IPC 客户端
-- `src/state.rs` + `src/state/` — 应用状态管理
-- `src/settings/` — 设置页面逻辑
-- `src/ui.rs` + `src/ui/` — UI 渲染组件
-- `src/text_buffer.rs` — 文本缓冲区
-- `src/theme.rs` — 主题/颜色定义
-- `src/utils.rs` — 工具函数
+- `src/main.rs` + `src/lib.rs` — 入口与终端初始化/清理
+- `src/api.rs` — ureq HTTP 客户端、API 类型、SSE 解析
+- `src/app.rs` — 主事件循环、后台轮询/SSE/动作线程、命令执行
+- `src/state.rs` — AppState、快照应用、状态/阶段显示映射、时间格式化
+- `src/settings.rs` — schema 驱动设置表单与字段值解析
+- `src/textbuf.rs` — 单行文本编辑缓冲区
+- `src/ui.rs` — ratatui 渲染组件
 - `Cargo.toml` — 依赖配置
 
 ## 【审查流程】
@@ -44,8 +41,8 @@ agent: "agent"
 - **代码质量**：可读性、可维护性、性能优化、是否符合 Rust 惯用法（idiomatic Rust）
 - **编码规范性**：是否符合 `rust.instructions.md` 中的命名规范、文档注释要求
 - **代码健壮性**：`Result`/`Option` 使用是否正确、是否过度使用 `unwrap()`、panic 风险
-- **异步编程**：tokio runtime 使用是否正确、是否在异步上下文中阻塞（如 `std::thread::sleep`）、资源泄漏
-- **接口匹配度**：IPC 协议与 Python 端的 JSON 格式是否一致、配置字段名是否与 `autofluid_config.toml` 匹配
+- **并发与网络**：后台线程是否通过 channel 与主循环通信、UI 循环是否会阻塞在网络上、ureq 超时与 SSE 重连是否合理
+- **接口匹配度**：`api.rs` 类型/字段是否与 Python daemon API 响应一致（含 `#[serde(default)]`）、SSE 解析是否正确、配置字段是否经 schema API 获取
 - **依赖关系合理性**：`Cargo.toml` 依赖是否合理、是否有未使用的依赖
 - **UI 与状态管理**：ratatui 渲染逻辑、状态更新的响应性、事件处理的完整性
 

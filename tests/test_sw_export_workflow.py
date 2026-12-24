@@ -21,7 +21,6 @@ SolidWorks Export 工作流通用验证测试脚本
 import atexit
 import os
 import sys
-import time
 import tempfile
 import shutil
 import types
@@ -43,6 +42,66 @@ os.makedirs(_TEST_DATA_DIR, exist_ok=True)
 os.environ["AUTOFLUID_LOG_DIR"] = _TEST_LOG_DIR
 os.environ["AUTOFLUID_DATA_DIR"] = _TEST_DATA_DIR
 atexit.register(lambda: shutil.rmtree(_TEST_TMP_ROOT, ignore_errors=True) if os.path.exists(_TEST_TMP_ROOT) else None)
+
+
+class _CompatState:
+    """Minimal state shim required by the preserved SWExecutor domain tests."""
+
+    _STEPS = ["sw", "sc", "transfer", "meshing", "solver", "postprocess"]
+
+    def __init__(self, db_path: str = "") -> None:
+        self.db_path = db_path
+        self._configs: dict = {}
+        self._statuses: dict = {}
+        self._sw_macro_started = False
+
+    def load_configs(self, configs):
+        self._configs = dict(configs)
+        for cn in configs:
+            self._statuses.setdefault(cn, {})
+            for step in self._STEPS:
+                self._statuses[cn].setdefault(step, "Waiting")
+
+    def get_all_configs(self):
+        return sorted(self._configs)
+
+    def get_step_status(self, cn, step):
+        return self._statuses.get(cn, {}).get(step, "Waiting")
+
+    def set_step_status(self, cn, step, status, error_message=""):
+        self._statuses.setdefault(cn, {})[step] = status
+
+    def is_sw_macro_started(self):
+        return self._sw_macro_started
+
+    def set_sw_macro_started(self, started=True):
+        self._sw_macro_started = bool(started)
+
+    def get_configs_at_step(self, step, status=None):
+        configs = self.get_all_configs()
+        if status is None:
+            return [cn for cn in configs if self.get_step_status(cn, step) != "Waiting"]
+        return [cn for cn in configs if self.get_step_status(cn, step) == status]
+
+    def all_configs_completed_at_step(self, step):
+        return all(self.get_step_status(cn, step) == "Completed" for cn in self.get_all_configs())
+
+    def reset_config_steps(self, cn, from_step=None):
+        configs = self.get_all_configs() if cn == "all" else [cn]
+        start = self._STEPS.index(from_step) if from_step in self._STEPS else 0
+        for cfg in configs:
+            for step in self._STEPS[start:]:
+                self._statuses.setdefault(cfg, {})[step] = "Waiting"
+
+
+class _CompatRunner:
+    """Adapter exposing the old runner._sw_executor surface for domain tests."""
+
+    def __init__(self, state):
+        from executor.sw_executor import SWExecutor
+
+        self.state = state
+        self._sw_executor = SWExecutor(state)
 
 
 class _FakePythoncom(types.ModuleType):
@@ -368,11 +427,8 @@ class TestDesignTableValidation(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="sw_test_dt_")
-        from engine.task_runner import TaskRunner
-        self.runner_class = TaskRunner
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
+        self.state = _CompatState()
+        self.runner_class = _CompatRunner
 
     def tearDown(self):
         if os.path.exists(self.tmpdir):
@@ -460,11 +516,8 @@ class TestConfigEnumAndStepExport(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="sw_test_cfg_")
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
-        from engine.task_runner import TaskRunner
-        self.runner_class = TaskRunner
+        self.state = _CompatState()
+        self.runner_class = _CompatRunner
 
     def tearDown(self):
         if os.path.exists(self.tmpdir):
@@ -577,9 +630,7 @@ class TestSwExitAndCleanup(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="sw_test_cleanup_")
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
+        self.state = _CompatState()
 
     def tearDown(self):
         if os.path.exists(self.tmpdir):
@@ -587,9 +638,7 @@ class TestSwExitAndCleanup(unittest.TestCase):
 
     def test_cleanup_sw_processes_taskkill_logic(self):
         """测试 _terminate_sw_processes 的 taskkill 调用逻辑（模拟）。"""
-        from engine.task_runner import TaskRunner
-
-        runner = TaskRunner(self.state)
+        runner = _CompatRunner(self.state)
 
         with patch("subprocess.run") as mock_run, \
              patch("os.name", "nt"):
@@ -602,9 +651,7 @@ class TestSwExitAndCleanup(unittest.TestCase):
 
     def test_cleanup_no_sw_running(self):
         """测试无 SW 进程时的清理逻辑（不调用 taskkill）。"""
-        from engine.task_runner import TaskRunner
-
-        runner = TaskRunner(self.state)
+        runner = _CompatRunner(self.state)
 
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(stdout="", returncode=0)
@@ -634,114 +681,13 @@ class TestSwExitAndCleanup(unittest.TestCase):
 # 测试类 5: 文件监控器
 # ============================================================================
 
-class TestFileMonitor(unittest.TestCase):
-    """测试 STEP 文件监控器。"""
-
-    def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="sw_test_fm_")
-
-    def tearDown(self):
-        if os.path.exists(self.tmpdir):
-            shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def test_parse_config_name_valid(self):
-        from engine.file_monitor import StepFileMonitor
-        self.assertEqual(
-            StepFileMonitor.parse_config_name("model_gen4.SLDPRT_1.step"), 1
-        )
-        self.assertEqual(
-            StepFileMonitor.parse_config_name("model_gen4.SLDPRT_99.step"), 99
-        )
-        self.assertEqual(
-            StepFileMonitor.parse_config_name("model_gen4.SLDPRT_0.step"), 0
-        )
-
-    def test_parse_config_name_invalid(self):
-        from engine.file_monitor import StepFileMonitor
-        self.assertIsNone(StepFileMonitor.parse_config_name("unrelated.txt"))
-        self.assertIsNone(StepFileMonitor.parse_config_name("model_gen4.SLDPRT_abc.step"))
-        self.assertIsNone(StepFileMonitor.parse_config_name(""))
-        self.assertIsNone(StepFileMonitor.parse_config_name("model_gen4.step"))
-
-    def test_parse_config_name_case_insensitive(self):
-        from engine.file_monitor import StepFileMonitor
-        self.assertEqual(
-            StepFileMonitor.parse_config_name("MODEL_GEN4.SLDPRT_42.STEP"), 42
-        )
-
-    def test_file_stable_detector_ready(self):
-        from engine.file_monitor import FileStableDetector
-        detector = FileStableDetector(stable_time=0.3, check_interval=0.1)
-
-        test_file = os.path.join(self.tmpdir, "test.step")
-        with open(test_file, "wb") as f:
-            f.write(b"hello")
-
-        self.assertFalse(detector.is_file_ready(test_file))
-        time.sleep(0.20)
-        self.assertTrue(detector.is_file_ready(test_file))
-
-    def test_file_stable_detector_growing(self):
-        from engine.file_monitor import FileStableDetector
-        detector = FileStableDetector(stable_time=0.5, check_interval=0.1)
-
-        test_file = os.path.join(self.tmpdir, "growing.step")
-        with open(test_file, "wb") as f:
-            f.write(b"a" * 100)
-
-        for _ in range(3):
-            self.assertFalse(detector.is_file_ready(test_file))
-            with open(test_file, "ab") as f:
-                f.write(b"a" * 100)
-            time.sleep(0.15)
-
-    def test_file_stable_detector_nonexistent(self):
-        from engine.file_monitor import FileStableDetector
-        detector = FileStableDetector()
-        self.assertFalse(
-            detector.is_file_ready(os.path.join(self.tmpdir, "ghost.step"))
-        )
-
-    def test_step_file_monitor_callback(self):
-        from engine.file_monitor import StepFileMonitor
-
-        received = []
-
-        def callback(cn, fp):
-            received.append((cn, fp))
-
-        monitor = StepFileMonitor(
-            step_dir=self.tmpdir,
-            on_file_ready=callback,
-        )
-
-        test_file = os.path.join(self.tmpdir, "model_gen4.SLDPRT_7.step")
-        with open(test_file, "wb") as f:
-            f.write(b"step data")
-
-        monitor._scan_existing_files()
-        self.assertIn("model_gen4.SLDPRT_7.step", monitor._known_files)
-
-        monitor._detector.stable_time = 0.0
-        monitor._scan_directory()
-
-        monitor.stop()
-
-
-# ============================================================================
-# 测试类 6: 已链接设计表契约
-# ============================================================================
-
 class TestDesignTableImportStrategy(unittest.TestCase):
     """测试链接设计表场景下不主动导入或写入参数。"""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="sw_test_dti_")
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
-        from engine.task_runner import TaskRunner
-        self.runner = TaskRunner(self.state)
+        self.state = _CompatState()
+        self.runner = _CompatRunner(self.state)
 
     def tearDown(self):
         if os.path.exists(self.tmpdir):
@@ -1111,143 +1057,6 @@ class TestDesignTableImportStrategy(unittest.TestCase):
 # 测试类 7: 配置过渡与状态管理
 # ============================================================================
 
-class TestConfigTransition(unittest.TestCase):
-    """测试配置状态过渡（SW → SC → Transfer → Meshing → Solver）。"""
-
-    def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="sw_test_trans_")
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
-        configs = {0: [1.0, 2.0, 3.0, 4.0], 1: [5.0, 6.0, 7.0, 8.0]}
-        self.state.load_configs(configs)
-
-    def tearDown(self):
-        if os.path.exists(self.tmpdir):
-            shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def test_initial_sw_status_waiting(self):
-        from engine.config import STATUS_WAITING
-        status = self.state.get_step_status(0, "sw")
-        self.assertEqual(status, STATUS_WAITING)
-
-    def test_set_sw_completed(self):
-        from engine.config import STATUS_COMPLETED
-        self.state.set_step_status(0, "sw", STATUS_COMPLETED)
-        self.assertEqual(self.state.get_step_status(0, "sw"), STATUS_COMPLETED)
-
-    def test_set_sw_error(self):
-        from engine.config import STATUS_ERROR
-        self.state.set_step_status(0, "sw", STATUS_ERROR, "SaveAs failed")
-        self.assertEqual(self.state.get_step_status(0, "sw"), STATUS_ERROR)
-        self.assertEqual(self.state.get_step_status(1, "sw"), "Waiting")
-
-    def test_sw_macro_started_flag(self):
-        self.assertFalse(self.state.is_sw_macro_started())
-        self.state.set_sw_macro_started(True)
-        self.assertTrue(self.state.is_sw_macro_started())
-        self.state.set_sw_macro_started(False)
-        self.assertFalse(self.state.is_sw_macro_started())
-
-    def test_get_all_configs(self):
-        configs = self.state.get_all_configs()
-        self.assertEqual(configs, [0, 1])
-
-    def test_get_configs_at_step(self):
-        from engine.config import STATUS_COMPLETED
-        self.state.set_step_status(0, "sw", STATUS_COMPLETED)
-        self.state.set_step_status(1, "sw", STATUS_COMPLETED)
-
-        completed = self.state.get_configs_at_step("sw", STATUS_COMPLETED)
-        self.assertEqual(completed, [0, 1])
-
-    def test_all_configs_completed_at_step(self):
-        from engine.config import STATUS_COMPLETED
-        self.state.set_step_status(0, "sw", STATUS_COMPLETED)
-        self.state.set_step_status(1, "sw", STATUS_COMPLETED)
-        self.assertTrue(self.state.all_configs_completed_at_step("sw"))
-
-    def test_reset_config_steps(self):
-        from engine.config import STATUS_COMPLETED, STATUS_WAITING
-        self.state.set_step_status(0, "sw", STATUS_COMPLETED)
-        self.state.set_step_status(0, "sc", STATUS_COMPLETED)
-        self.state.set_step_status(0, "transfer", STATUS_COMPLETED)
-
-        self.state.reset_config_steps(0, "sc")
-        self.assertEqual(self.state.get_step_status(0, "sw"), STATUS_COMPLETED)
-        self.assertEqual(self.state.get_step_status(0, "sc"), STATUS_WAITING)
-        self.assertEqual(self.state.get_step_status(0, "transfer"), STATUS_WAITING)
-
-
-# ============================================================================
-# 测试类 8: 端到端工作流 (Mock)
-# ============================================================================
-
-class TestEndToEndWorkflow(unittest.TestCase):
-    """模拟端到端 SolidWorks 导出工作流。"""
-
-    def setUp(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="sw_test_e2e_")
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
-        from engine.task_runner import TaskRunner
-        self.runner = TaskRunner(self.state)
-        configs = {i: [float(i + j) for j in range(4)] for i in range(5)}
-        self.state.load_configs(configs)
-
-    def tearDown(self):
-        if os.path.exists(self.tmpdir):
-            shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def _create_e2e_excel(self, num_configs: int = 5):
-        filepath = os.path.join(self.tmpdir, "e2e_params.xlsx")
-        wb = openpyxl.Workbook()
-        ws = wb.active
-
-        ws.cell(row=1, column=1, value="Design Table for: model_gen4.SLDPRT")
-        ws.cell(row=2, column=1, value="Config")
-        params = ["$PRP@Dim1", "$PRP@Dim2", "$PRP@Dim3", "$PRP@Dim4"]
-        for i, pn in enumerate(params, 2):
-            ws.cell(row=2, column=i, value=pn)
-
-        for cfg in range(num_configs):
-            row = cfg + 3
-            ws.cell(row=row, column=1, value=cfg)
-            for j in range(4):
-                ws.cell(row=row, column=j + 2, value=float(cfg + j))
-
-        wb.save(filepath)
-        return filepath
-
-    def test_full_export_workflow_mocked(self):
-        """模拟完整 SW 导出工作流：打开模型 → 逐构型重建 → 导出 STEP。"""
-        self._create_e2e_excel(num_configs=5)
-
-        mock_app, mock_doc = create_mock_sw_app(
-            config_names=["0", "1", "2", "3", "4"],
-            open_doc_succeeds=True,
-            save_as_succeeds=True,
-        )
-
-        from executor.sw_executor import SWExecutor
-        doc_type = SWExecutor._guess_sw_doc_type("model_gen4.SLDPRT")
-        self.assertEqual(doc_type, SWExecutor._SW_DOC_PART)
-
-        mock_app.OpenDoc6.assert_not_called()
-        mock_doc.ShowConfiguration2.assert_not_called()
-
-        for cn_str in ["0", "1", "2", "3", "4"]:
-            mock_doc.ShowConfiguration2(cn_str)
-            mock_doc.EditRebuild3()
-
-        self.assertEqual(mock_doc.ShowConfiguration2.call_count, 5)
-        self.assertEqual(mock_doc.EditRebuild3.call_count, 5)
-
-# ============================================================================
-# 测试类 10: STEP 文件名生成
-# ============================================================================
-
 class TestStepFilenameGeneration(unittest.TestCase):
     """测试 STEP 文件命名。"""
 
@@ -1299,11 +1108,8 @@ class TestComBindingCompatibility(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="sw_test_com_")
-        from engine.state_manager import StateManager
-        self._db_path = os.path.join(self.tmpdir, "test_state.db")
-        self.state = StateManager(db_path=self._db_path)
-        from engine.task_runner import TaskRunner
-        self.runner = TaskRunner(self.state)
+        self.state = _CompatState()
+        self.runner = _CompatRunner(self.state)
 
     def tearDown(self):
         if os.path.exists(self.tmpdir):
@@ -1466,10 +1272,7 @@ def main():
         TestDesignTableValidation,
         TestConfigEnumAndStepExport,
         TestSwExitAndCleanup,
-        TestFileMonitor,
         TestDesignTableImportStrategy,
-        TestConfigTransition,
-        TestEndToEndWorkflow,
         TestStepFilenameGeneration,
         TestComBindingCompatibility,
     ]
